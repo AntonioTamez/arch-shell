@@ -35,10 +35,14 @@ def ids(n: int) -> FreshIds:
     return FreshIds(action_id=f"id-{n}", nonce=f"nonce-{n}")
 
 
+# A shape-correct result per action type (an `ask`/`confirm` result is checked).
+RESULTS = {"llm_task": {"text": "ok"}, "ask": {"answer": "yes"}, "confirm": {"confirmed": True}}
+
+
 def good(action) -> Submission:
     nonce = getattr(action, "nonce", None)
     source = "human_ui" if action.requires_human else None
-    result = {"text": "ok"} if action.type == "llm_task" else {}
+    result = RESULTS.get(action.type, {})
     return Submission(action.feature, action.action_id, action.revision, nonce, source, result)
 
 
