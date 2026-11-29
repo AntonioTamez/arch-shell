@@ -171,11 +171,13 @@ def test_unestablished_drivers_are_recorded_unknown(tmp_path):
     assert read_yaml(host, BASE)["drivers"] == {name: "unknown" for name in charter.DRIVERS}
 
 
-def test_declined_proposal_reports_and_writes_nothing(tmp_path):
+def test_declined_proposal_goes_to_the_override_placeholder_and_writes_nothing(tmp_path):
     host = scripted(tmp_path, THREE_MODULES, confirm=False)
     flow = host.run_flow("bootstrap", records=False)
     assert [a["type"] for a in flow] == ["ask", "llm_task", "confirm", "report"]
-    assert flow[-1]["summary"] == EN["flow.bootstrap.declined"]
+    assert flow[-1]["summary"] == EN["flow.bootstrap.override"]
+    state = json.loads((host.root / ".archshell/state/bootstrap.yaml").read_bytes())
+    assert state["step"] == workflow.step_index("bootstrap", "override")
     nothing_charter_written(host)
     assert not (host.root / ".archshell" / "config.yaml").exists()
     # Terminal: nothing is pending.
@@ -274,11 +276,11 @@ def test_spanish_run_renders_es_and_writes_the_en_bytes(tmp_path):
     assert read_yaml(es, BASE)["request"] == SPANISH_REQUEST
 
 
-def test_spanish_decline_reports_in_es_and_writes_nothing(tmp_path):
+def test_spanish_decline_reports_the_override_in_es_and_writes_nothing(tmp_path):
     host = scripted(tmp_path, THREE_MODULES, lang="es", request=SPANISH_REQUEST, confirm=False)
     flow = host.run_flow("bootstrap", records=False)
     assert [a["type"] for a in flow] == ["ask", "llm_task", "confirm", "report"]
-    assert flow[-1]["summary"] == ES["flow.bootstrap.declined"]
+    assert flow[-1]["summary"] == ES["flow.bootstrap.override"]
     nothing_charter_written(host)
 
 
@@ -355,12 +357,14 @@ def test_blank_request_and_non_boolean_confirmation_are_refused(tmp_path, monkey
     engine = InProcess(tmp_path, monkeypatch)
     code, ask = engine.call("next", "--feature", "bootstrap")
     code, reply = engine.submit(ask, {"answer": "  "})
-    assert_refused(code, reply, "invalid_message")
+    assert_refused(code, reply, "invalid_output")
     assert reply["message"] == EN["error.answer_not_text"]
+    assert reply["details"]["errors"] == [{"path": "$.answer", "message": "must be a non-blank string"}]
     confirm = engine.to_confirm()
     code, reply = engine.submit(confirm, {"confirmed": "yes"})
-    assert_refused(code, reply, "invalid_message")
+    assert_refused(code, reply, "invalid_output")
     assert reply["message"] == EN["error.confirmed_not_boolean"]
+    assert reply["details"]["errors"] == [{"path": "$.confirmed", "message": "must be true or false"}]
     assert not (engine.root / ARCHITECTURE).exists()
 
 

@@ -70,8 +70,12 @@ class Engine:
         )
 
 
+# A shape-correct result per action type (an `ask`/`confirm` result is checked).
+RESULTS = {"llm_task": {"text": "ok"}, "ask": {"answer": "yes"}, "confirm": {"confirmed": True}}
+
+
 def submission_for(action: dict, **overrides) -> dict:
-    result = {"text": "ok"} if action["type"] == "llm_task" else {"answer": "yes"}
+    result = RESULTS.get(action["type"], {"status": "done"})
     message = {
         "schema": "archshell/submit/v1",
         "feature": action["feature"],

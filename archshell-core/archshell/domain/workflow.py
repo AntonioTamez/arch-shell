@@ -98,7 +98,7 @@ class Step:
     # `llm_task` only: the core schema id its result must match.
     output_schema: str = ""
     # A named step keeps its accepted result in state under this name, for the
-    # steps after it; a `confirm`'s `on_decline` names the step to go to.
+    # steps after it; branches (`branches`, `on_decline`) go to a step by name.
     name: str = ""
     # The catalog args of the step's main text (question, instruction, or
     # summary), built from the earlier results.
@@ -110,9 +110,14 @@ class Step:
     json_text: bool = False
     # `llm_task` only: checks of the (parsed) result the schema cannot state.
     check: Callable[[Any], Sequence[tuple[str, str]]] | None = None
-    # `confirm` only: the step a `{"confirmed": false}` goes to. Empty: a
-    # decline advances like an accept (the probe flow).
+    # `confirm` only: the step a `{"confirmed": false}` goes to. Empty: the
+    # flow's generic declined report (`DECLINED`), which writes nothing.
     on_decline: str = ""
+    # The step's branch on its kept value (for a `json_text` step, the parsed
+    # value): (predicate, step name) pairs, the first that holds names the next
+    # step; when none holds, the next step in order. Every target is a later
+    # step of the same flow with only unnamed steps before it (`flow_problems`).
+    branches: tuple[tuple[Callable[[Any], bool], str], ...] = ()
     # Issuing this step hands the engine shell this effect (built from the
     # earlier results) to execute before the new state is written.
     effect: Callable[[Results], Any] | None = None
@@ -185,7 +190,7 @@ _BOOTSTRAP: tuple[Step, ...] = (
         options=("flow.bootstrap.confirm.accept", "flow.bootstrap.confirm.decline"),
         name="confirmation",
         args=_proposal_args,
-        on_decline="declined",
+        on_decline="override",
     ),
     Step(
         "done",
@@ -193,8 +198,15 @@ _BOOTSTRAP: tuple[Step, ...] = (
         args=lambda results: {"patterns": _proposal(results).title},
         effect=_charter_write,
     ),
-    Step("report", "flow.bootstrap.declined", name="declined"),
+    # A declined proposal goes to the override path. Story 2.6 fills it; for
+    # now it ends the flow and writes nothing.
+    Step("report", "flow.bootstrap.override", name="override"),
 )
+
+# The generic end of a declined `confirm` that declares no `on_decline`: a
+# report that writes nothing. It follows a flow's terminal steps, so only a
+# decline reaches it.
+DECLINED = Step("report", "flow.declined")
 
 # The feature slug selects the flow: `bootstrap` (story 2.1) and the built-in
 # diagnostic flows. `done` and `report` are terminal (AD-2).
@@ -216,12 +228,90 @@ FLOWS: dict[str, tuple[Step, ...]] = {
         ),
         Step("instruct_agent", "flow.probe.instruct"),
         Step("done", "flow.probe.done"),
+        DECLINED,
     ),
     "probe-report": (
         _PROBE_TASK,
         Step("report", "flow.probe_report.report"),
     ),
 }
+
+
+TERMINAL_STEP_TYPES = frozenset({"done", "report"})
+
+
+def _declined(value: Any) -> bool:
+    return isinstance(value, dict) and value.get("confirmed") is False
+
+
+def _branch_targets(steps: Sequence[Step], index: int) -> list[tuple[str, int | None]]:
+    """Every branch target of `steps[index]` (the generic declined report
+    included) as (description, its index, or None when it is not in `steps`)."""
+    names = {step.name: i for i, step in reversed(list(enumerate(steps))) if step.name}
+    step = steps[index]
+    targets = [(repr(name), names.get(name)) for _, name in step.branches]
+    if step.type == "confirm":
+        if step.on_decline:
+            targets.append((repr(step.on_decline), names.get(step.on_decline)))
+        else:
+            found = [i for i, s in enumerate(steps) if s is DECLINED]
+            targets.append(("the generic declined report", found[0] if found else None))
+    return targets
+
+
+def flow_problems(steps: Sequence[Step]) -> list[str]:
+    """Why `steps` is not a well-formed flow; empty when it is.
+
+    Every branch names a later step of the same flow, and every step between a
+    branch and its target is unnamed, so the results kept in state stay
+    exactly those of the steps before the cursor (`parse_state_results`). The
+    generic declined report follows a terminal step, so no step advances into
+    it in order.
+    """
+    problems = []
+    names = [step.name for step in steps if step.name]
+    for name in sorted({n for n in names if names.count(n) > 1}):
+        problems.append(f"step name {name!r} is used more than once")
+    for index, step in enumerate(steps):
+        if step.on_decline and step.type != "confirm":
+            problems.append(f"step {index} ({step.type}) declares on_decline")
+        if step is DECLINED and (index == 0 or steps[index - 1].type not in TERMINAL_STEP_TYPES):
+            problems.append(f"the generic declined report (step {index}) follows no terminal step")
+        for described, target in _branch_targets(steps, index):
+            if target is None:
+                problems.append(f"step {index} branches to {described}, which is not in the flow")
+            elif target <= index:
+                problems.append(f"step {index} branches back to {described}")
+            elif any(s.kept_names() for s in steps[index + 1:target]):
+                problems.append(
+                    f"step {index} branches to {described} past a step that keeps a result"
+                )
+    return problems
+
+
+def _check_flows() -> None:
+    for flow, steps in FLOWS.items():
+        problems = flow_problems(steps)
+        if problems:
+            raise ValueError(f"flow {flow!r} is not well formed: {'; '.join(problems)}")
+
+
+_check_flows()
+
+
+def next_step(flow: str, index: int, value: Any) -> int:
+    """The step after `FLOWS[flow][index]` once it keeps `value`: its first
+    branch that holds, for a declined `confirm` its `on_decline` or the generic
+    declined report, else the next step in order."""
+    step = FLOWS[flow][index]
+    for holds, name in step.branches:
+        if holds(value):
+            return step_index(flow, name)
+    if step.type == "confirm" and _declined(value):
+        if step.on_decline:
+            return step_index(flow, step.on_decline)
+        return next(i for i, s in enumerate(FLOWS[flow]) if s is DECLINED)
+    return index + 1
 
 
 def is_valid_action_id(value: Any) -> bool:
@@ -663,17 +753,49 @@ def _checked_output(
     return value, found
 
 
-def _answer_refusal(step: Step, result: dict[str, Any]) -> Refusal | None:
-    """A named `ask` keeps a non-blank `answer`; a declinable `confirm` needs a
-    boolean `confirmed`."""
-    if step.type == "ask" and step.name:
-        answer = result.get("answer")
-        if not isinstance(answer, str) or not answer.strip():
-            return Refusal("invalid_message", msg("error.answer_not_text"))
-    if step.type == "confirm" and step.on_decline:
-        if not isinstance(result.get("confirmed"), bool):
-            return Refusal("invalid_message", msg("error.confirmed_not_boolean"))
-    return None
+# Each human result's one property, its check, the error that check reports,
+# and the catalog message naming the shape: `ask` -> `{"answer": <non-blank
+# string>}`, `confirm` -> `{"confirmed": <bool>}`.
+_HUMAN_RESULTS: dict[str, tuple[str, Callable[[Any], bool], str, str]] = {
+    "ask": (
+        "answer", lambda v: isinstance(v, str) and bool(v.strip()),
+        "must be a non-blank string", "error.answer_not_text",
+    ),
+    "confirm": (
+        "confirmed", lambda v: isinstance(v, bool),
+        "must be true or false", "error.confirmed_not_boolean",
+    ),
+}
+
+
+def human_result_errors(step_type: str, result: Any) -> list[tuple[str, str]]:
+    """The shape errors of an `ask`/`confirm` result as (path, message): empty
+    when it is exactly its one property with a valid value, and for any other
+    step type."""
+    if step_type not in _HUMAN_RESULTS:
+        return []
+    key, valid, problem, _ = _HUMAN_RESULTS[step_type]
+    if not isinstance(result, dict):
+        return [("$", "must be an object")]
+    errors = [
+        ("$", f"unexpected property {extra!r}")
+        for extra in sorted(str(k) for k in result if k != key)
+    ]
+    if key not in result:
+        errors.append(("$", f"{key!r} is a required property"))
+    elif not valid(result[key]):
+        errors.append((f"$.{key}", problem))
+    return errors
+
+
+def _invalid_human_result(step: Step, errors: Sequence[tuple[str, str]]) -> Refusal:
+    """The refusal of an `ask`/`confirm` result of the wrong shape. No retry is
+    issued and no attempt counted: the action stays pending as it was."""
+    return Refusal(
+        "invalid_output",
+        msg(_HUMAN_RESULTS[step.type][3]),
+        {"error_count": len(errors), "errors": error_entries(cap_errors(errors))},
+    )
 
 
 def on_submit(
@@ -694,9 +816,15 @@ def on_submit(
     states the errors, at most `max_retries` times; the next invalid result is
     refused with `invalid_output` and the state stays as it is.
 
+    An `ask`/`confirm` result must be exactly `{"answer": <non-blank
+    string>}` / `{"confirmed": <bool>}`; any other object is refused with
+    `invalid_output` at once (no retry, no attempt counted, the state as it
+    is), so a corrected submit is still accepted.
+
     A named step's accepted result (for a `json_text` step, the parsed value)
-    is kept in state for the steps after it. A `{"confirmed": false}` for a
-    `confirm` with `on_decline` goes to that step instead of the next one.
+    is kept in state for the steps after it. The next step is the step's
+    branch on that value (`next_step`): a `{"confirmed": false}` goes to the
+    confirm's `on_decline`, or else to the flow's generic declined report.
     """
     if state is None or state.ended:
         return NO_PENDING_ACTION
@@ -723,15 +851,13 @@ def on_submit(
                 state.flow, state.feature, state.step, revision, ids, lang, render,
                 state.attempts + 1, errors, state.results,
             )
-    refusal = _answer_refusal(current, submission.result)
-    if refusal is not None:
-        return refusal
+    found = human_result_errors(current.type, submission.result)
+    if found:
+        return _invalid_human_result(current, found)
     results: Results = state.results
     if current.name:
         results = {**results, current.name: value}
     for name, build in current.derives:
         results = {**results, name: build(value)}
-    target = state.step + 1
-    if current.on_decline and submission.result["confirmed"] is False:
-        target = step_index(state.flow, current.on_decline)
+    target = next_step(state.flow, state.step, value)
     return issue(state.flow, state.feature, target, revision, ids, lang, render, results=results)

@@ -54,13 +54,17 @@ def project(tmp_path: Path) -> Project:
     return Project(tmp_path)
 
 
+# A shape-correct result per action type (an `ask`/`confirm` result is checked).
+RESULTS = {"llm_task": {"text": "ok"}, "ask": {"answer": "yes"}, "confirm": {"confirmed": True}}
+
+
 def submission_for(action: dict, **overrides) -> dict:
     message = {
         "schema": "archshell/submit/v1",
         "feature": action["feature"],
         "action_id": action["action_id"],
         "revision": action["revision"],
-        "result": {"text": "ok"} if action["type"] == "llm_task" else {"answer": "yes"},
+        "result": RESULTS.get(action["type"], {"status": "done"}),
     }
     if action["type"] in ("ask", "confirm"):
         message["nonce"] = action["nonce"]
@@ -537,9 +541,17 @@ def test_stale_submit_after_retry_is_refused_and_not_counted(project):
     assert second["type"] == "llm_task"
 
 
-def test_ask_result_content_is_not_schema_checked(project):
+def test_ask_result_content_is_shape_checked(project):
     ask = advance_to(project, "ask")
-    confirm = assert_ok(*project.submit(submission_for(ask, result={"anything": 1})))
+    before = project.state_bytes()
+    code, reply = project.submit(submission_for(ask, result={"anything": 1}))
+    assert_refused(code, reply, "invalid_output")
+    assert reply["details"]["errors"] == [
+        {"path": "$", "message": "unexpected property 'anything'"},
+        {"path": "$", "message": "'answer' is a required property"},
+    ]
+    assert project.state_bytes() == before
+    confirm = assert_ok(*project.submit(submission_for(ask)))
     assert confirm["type"] == "confirm"
 
 
