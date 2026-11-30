@@ -1,0 +1,23 @@
+# Pattern card onion, distilled from 02-ARQUITECTURA/ONION/docs/ONION-VS-CLEAN-VS-HEXAGONAL.md sections 6-7
+# (the authoring source only; never read at runtime).
+schema: "archshell/pattern-card/v1"
+id: "onion"
+title: "Onion"
+patterns: ["onion"]
+provenance: "02-ARQUITECTURA/ONION"
+signals:
+  - "rules span several entities"
+  - "DDD vocabulary"
+  - "persistence-ignorant domain"
+anti_signals:
+  - "simple CRUD"
+  - "prototype"
+  - "small site"
+combines_with: ["clean", "cqrs", "ddd", "hexagonal", "vertical-slice"]
+excludes: ["layered"]
+discriminators:
+  - {id: "rules_span_entities", driver: "domain_complexity"}
+weights:
+  domain_complexity:
+    low: "-0.4"
+    high: "0.4"

@@ -14,8 +14,8 @@ from pathlib import Path
 import pytest
 
 import archshell
-from archshell.adapters import catalogs
-from archshell.domain import messages, workflow
+from archshell.adapters import catalogs, pattern_cards
+from archshell.domain import messages, scoring, workflow
 from archshell.domain.messages import LANGUAGES, Message, MessageError, msg
 from archshell.engine import cli
 
@@ -320,11 +320,19 @@ KEY_LITERAL = re.compile(r"""["']((?:flow|error)\.[a-z0-9_.]+)["']""")
 
 
 def keys_in_code() -> set[str]:
-    return {
+    """The `flow.`/`error.` literals in the code, plus every discriminator
+    key a shipped pattern card names (`discriminator.<card>.<id>`)."""
+    literals = {
         key
         for path in CODE_ROOT.rglob("*.py")
         for key in KEY_LITERAL.findall(path.read_text("utf-8"))
     }
+    discriminators = {
+        scoring.discriminator_key(card.id, item.id)
+        for card in pattern_cards.load()
+        for item in card.discriminators
+    }
+    return literals | discriminators
 
 
 def test_every_key_used_in_code_exists_and_every_entry_is_used():

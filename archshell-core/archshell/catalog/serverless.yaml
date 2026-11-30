@@ -1,0 +1,23 @@
+# Pattern card serverless, distilled from 02-ARQUITECTURA/SERVERLESS/docs/SERVERLESS-VS-OTRAS.md section 8
+# (the authoring source only; never read at runtime).
+schema: "archshell/pattern-card/v1"
+id: "serverless"
+title: "Serverless"
+patterns: ["serverless"]
+provenance: "02-ARQUITECTURA/SERVERLESS"
+signals:
+  - "intermittent load driven by events or timers"
+  - "elasticity valued over control"
+anti_signals:
+  - "long-running processes"
+  - "in-memory state"
+  - "constant high load"
+combines_with: ["clean", "event-driven", "hexagonal", "pipes-and-filters"]
+excludes: []
+discriminators:
+  - {id: "event_or_timer_load", driver: "deployment_model"}
+weights:
+  deployment_model:
+    monolith: "-0.3"
+    services: "-0.1"
+    serverless: "0.7"

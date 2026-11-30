@@ -267,3 +267,9 @@ def test_core_wheel_installs_only_the_archshell_package(tmp_path):
     top_levels = {name.split("/")[0] for name in names if not name.split("/")[0].endswith(".dist-info")}
     assert top_levels == {"archshell"}
     assert "archshell/schemas/llm-text-v1.json" in names
+    assert "archshell/schemas/pattern-card-v1.json" in names
+    shipped = sorted(path.name for path in (REPO / "archshell-core/archshell/catalog").glob("*.yaml"))
+    assert len(shipped) == 18
+    assert sorted(n for n in names if n.startswith("archshell/catalog/") and n != "archshell/catalog/") == [
+        f"archshell/catalog/{name}" for name in shipped
+    ]

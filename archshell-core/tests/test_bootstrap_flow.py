@@ -405,7 +405,7 @@ def test_confirm_and_write_use_the_kept_proposal_not_a_rescoring(tmp_path, monke
     confirm = engine.to_confirm()
     assert "Clean + Screaming" in confirm["question"]
     other = scoring.Proposal("clean", "Clean", ("clean",), ())
-    monkeypatch.setattr(scoring, "propose", lambda drivers, cards=scoring.CARDS: other)
+    monkeypatch.setattr(scoring, "propose", lambda drivers, cards: other)
     code, again = engine.call("next", "--feature", "bootstrap")
     assert again["question"] == confirm["question"]
     done = engine.advance(confirm, {"confirmed": True})

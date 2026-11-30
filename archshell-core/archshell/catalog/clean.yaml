@@ -1,0 +1,24 @@
+# Pattern card clean, distilled from 02-ARQUITECTURA/CLEAN/docs/GUIA-CLEAN-ARCHITECTURE.md, HEXAGONAL/docs/HEXAGONAL-VS-CLEAN.md section 5
+# (the authoring source only; never read at runtime).
+schema: "archshell/pattern-card/v1"
+id: "clean"
+title: "Clean"
+patterns: ["clean"]
+provenance: "02-ARQUITECTURA/CLEAN"
+signals:
+  - "growing domain"
+  - "use cases as the main axis"
+  - "rich, long-lived business rules"
+anti_signals:
+  - "prototypes"
+  - "scripts"
+  - "CRUD with no business rules"
+combines_with: ["cqrs", "ddd", "hexagonal", "microservices", "modular-monolith", "mvc-mvvm", "onion", "screaming", "serverless"]
+excludes: ["layered"]
+discriminators:
+  - {id: "long_lived_rules", driver: "domain_complexity"}
+weights:
+  domain_complexity:
+    low: "-0.3"
+    medium: "0.2"
+    high: "0.4"

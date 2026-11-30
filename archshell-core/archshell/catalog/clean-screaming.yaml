@@ -1,0 +1,28 @@
+# Pattern card clean-screaming, distilled from 02-ARQUITECTURA/CLEAN-SCREAMING/docs/GUIA-CLEAN-SCREAMING.md section 12
+# (the authoring source only; never read at runtime).
+schema: "archshell/pattern-card/v1"
+id: "clean-screaming"
+title: "Clean + Screaming"
+patterns: ["clean", "screaming"]
+provenance: "02-ARQUITECTURA/CLEAN-SCREAMING"
+signals:
+  - "several capabilities with rich rules"
+  - "medium or large team"
+  - "capabilities may later become services"
+anti_signals:
+  - "small CRUD domain"
+  - "a single domain"
+  - "trivial capabilities"
+combines_with: ["ddd", "microservices", "vertical-slice"]
+excludes: ["layered"]
+discriminators:
+  - {id: "several_rich_capabilities", driver: "domain_complexity"}
+weights:
+  domain_complexity:
+    low: "-0.4"
+    medium: "0.2"
+    high: "0.4"
+  team_size:
+    solo: "-0.2"
+    small: "0.1"
+    large: "0.2"

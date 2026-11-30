@@ -1,0 +1,26 @@
+# Pattern card vertical-slice, distilled from 02-ARQUITECTURA/VERTICAL-SLICE/docs/VERTICAL-SLICE-VS-CAPAS.md sections 5-6
+# (the authoring source only; never read at runtime).
+schema: "archshell/pattern-card/v1"
+id: "vertical-slice"
+title: "Vertical Slice"
+patterns: ["vertical-slice"]
+provenance: "02-ARQUITECTURA/VERTICAL-SLICE"
+signals:
+  - "independent features"
+  - "fast iteration"
+  - "many people working in parallel"
+anti_signals:
+  - "complex logic shared by many features"
+  - "compiler-enforced boundaries needed"
+combines_with: ["clean-screaming", "cqrs", "ddd", "hexagonal", "microservices", "modular-monolith", "onion", "screaming"]
+excludes: []
+discriminators:
+  - {id: "independent_features", driver: "domain_complexity"}
+weights:
+  domain_complexity:
+    low: "0.3"
+    medium: "0.2"
+    high: "-0.2"
+  team_size:
+    solo: "-0.1"
+    large: "0.3"

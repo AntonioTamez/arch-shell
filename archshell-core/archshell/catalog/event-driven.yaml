@@ -1,0 +1,27 @@
+# Pattern card event-driven, distilled from 02-ARQUITECTURA/EVENT-DRIVEN/docs/EVENT-DRIVEN-VS-OTRAS.md sections 5-6
+# (the authoring source only; never read at runtime).
+schema: "archshell/pattern-card/v1"
+id: "event-driven"
+title: "Event-Driven"
+patterns: ["event-driven"]
+provenance: "02-ARQUITECTURA/EVENT-DRIVEN"
+signals:
+  - "several parts react to one fact"
+  - "decoupled availability between parts"
+  - "high asynchronous volume"
+anti_signals:
+  - "simple request-response"
+  - "strong immediate consistency"
+  - "no capacity to operate messaging"
+combines_with: ["cqrs", "ddd", "event-sourcing", "microservices", "modular-monolith", "serverless"]
+excludes: []
+discriminators:
+  - {id: "many_react_to_one_fact", driver: "integrations"}
+weights:
+  integrations:
+    none: "-0.4"
+    few: "0.1"
+    many: "0.5"
+  scale:
+    small: "-0.2"
+    large: "0.3"

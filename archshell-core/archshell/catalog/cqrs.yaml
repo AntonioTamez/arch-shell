@@ -1,0 +1,30 @@
+# Pattern card cqrs, distilled from 02-ARQUITECTURA/CQRS/docs/CQRS-VS-OTRAS.md sections 4-5
+# (the authoring source only; never read at runtime).
+schema: "archshell/pattern-card/v1"
+id: "cqrs"
+title: "CQRS"
+patterns: ["cqrs"]
+provenance: "02-ARQUITECTURA/CQRS"
+signals:
+  - "read shapes differ from writes"
+  - "read load far above write load"
+  - "task-based UI"
+anti_signals:
+  - "CRUD"
+  - "no tolerance for eventual consistency"
+  - "no real pain to solve"
+combines_with: ["clean", "ddd", "event-driven", "event-sourcing", "microservices", "modular-monolith", "onion", "vertical-slice"]
+excludes: []
+discriminators:
+  - {id: "reads_differ", driver: "read_write_asymmetry"}
+weights:
+  domain_complexity:
+    low: "-0.3"
+    high: "0.2"
+  read_write_asymmetry:
+    balanced: "-0.3"
+    read_heavy: "0.5"
+    write_heavy: "0.2"
+  scale:
+    small: "-0.2"
+    large: "0.3"
