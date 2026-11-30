@@ -1,0 +1,26 @@
+# Pattern card modular-monolith, distilled from 02-ARQUITECTURA/MODULAR-MONOLITH/docs/MODULAR-MONOLITH-VS-OTRAS.md sections 4-5
+# (the authoring source only; never read at runtime).
+schema: "archshell/pattern-card/v1"
+id: "modular-monolith"
+title: "Modular Monolith"
+patterns: ["modular-monolith"]
+provenance: "02-ARQUITECTURA/MODULAR-MONOLITH"
+signals:
+  - "several business areas in one deploy"
+  - "parts likely to be extracted later"
+anti_signals:
+  - "single-area CRUD"
+  - "capabilities still unknown"
+  - "many autonomous teams"
+combines_with: ["clean", "cqrs", "ddd", "event-driven", "event-sourcing", "frontend", "layered", "mvc-mvvm", "screaming", "vertical-slice"]
+excludes: ["microservices"]
+discriminators:
+  - {id: "areas_deploy_together", driver: "deployment_model"}
+weights:
+  deployment_model:
+    monolith: "0.5"
+    services: "-0.4"
+  domain_complexity:
+    low: "-0.3"
+    medium: "0.3"
+    high: "0.3"

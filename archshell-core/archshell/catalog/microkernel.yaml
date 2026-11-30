@@ -1,0 +1,22 @@
+# Pattern card microkernel, distilled from 02-ARQUITECTURA/MICROKERNEL/docs/MICROKERNEL-VS-OTRAS.md section 7
+# (the authoring source only; never read at runtime).
+schema: "archshell/pattern-card/v1"
+id: "microkernel"
+title: "Microkernel"
+patterns: ["microkernel"]
+provenance: "02-ARQUITECTURA/MICROKERNEL"
+signals:
+  - "many variants of one behavior added often"
+  - "third parties extend the system"
+anti_signals:
+  - "one implementation that never changes"
+  - "plugins need isolation"
+  - "transactions across plugins"
+combines_with: ["frontend", "hexagonal"]
+excludes: []
+discriminators:
+  - {id: "frequent_variants", driver: "integrations"}
+weights:
+  integrations:
+    none: "-0.3"
+    many: "0.4"

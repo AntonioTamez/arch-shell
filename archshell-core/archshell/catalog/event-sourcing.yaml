@@ -1,0 +1,27 @@
+# Pattern card event-sourcing, distilled from 02-ARQUITECTURA/EVENT-SOURCING/docs/EVENT-SOURCING-VS-OTRAS.md sections 6-7
+# (the authoring source only; never read at runtime).
+schema: "archshell/pattern-card/v1"
+id: "event-sourcing"
+title: "Event Sourcing"
+patterns: ["event-sourcing"]
+provenance: "02-ARQUITECTURA/EVENT-SOURCING"
+signals:
+  - "strong audit and reconstructible history"
+  - "the intent of each change matters"
+  - "new read models built from the past"
+anti_signals:
+  - "CRUD without audit"
+  - "prototype"
+  - "reads only ever need the current state"
+combines_with: ["cqrs", "ddd", "event-driven", "microservices", "modular-monolith"]
+excludes: []
+discriminators:
+  - {id: "past_state_audit", driver: "audit_needs"}
+weights:
+  audit_needs:
+    none: "-0.6"
+    basic: "0.1"
+    strict: "0.7"
+  domain_complexity:
+    low: "-0.3"
+    high: "0.2"

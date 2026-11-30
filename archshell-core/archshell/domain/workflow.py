@@ -122,8 +122,9 @@ class Step:
     # earlier results) to execute before the new state is written.
     effect: Callable[[Results], Any] | None = None
     # Further results kept when this step's result is accepted, each built
-    # from that (parsed) result: (name, builder) pairs.
-    derives: tuple[tuple[str, Callable[[Any], Any]], ...] = ()
+    # from that (parsed) result and the pattern cards the engine shell loaded
+    # (`on_submit(cards=...)`): (name, builder) pairs.
+    derives: tuple[tuple[str, Callable[[Any, Sequence[scoring.Card]], Any]], ...] = ()
 
     def prompt_text(self, results: Results) -> str:
         """An `llm_task`'s prompt: built from the results, else `text` itself."""
@@ -181,7 +182,9 @@ _BOOTSTRAP: tuple[Step, ...] = (
         prompt=lambda results: charter.drivers_prompt(_request(results)),
         json_text=True,
         check=charter.drivers_problems,
-        derives=(("proposal", lambda drivers: scoring.as_result(scoring.propose(drivers))),),
+        derives=(
+            ("proposal", lambda drivers, cards: scoring.as_result(scoring.propose(drivers, cards))),
+        ),
     ),
     Step(
         "confirm",
@@ -808,6 +811,7 @@ def on_submit(
     lang: str = DEFAULT_LANG,
     max_retries: int = DEFAULT_MAX_RETRIES,
     decode: TextDecoder | None = None,
+    cards: Sequence[scoring.Card] = (),
 ) -> Outcome | Refusal:
     """Accept a result for the pending action and advance, or refuse it.
 
@@ -825,6 +829,10 @@ def on_submit(
     is kept in state for the steps after it. The next step is the step's
     branch on that value (`next_step`): a `{"confirmed": false}` goes to the
     confirm's `on_decline`, or else to the flow's generic declined report.
+
+    `cards` are the pattern cards a step's `derives` score; the engine shell
+    loads them (the domain reads no files) and need pass them only when the
+    pending step has derives.
     """
     if state is None or state.ended:
         return NO_PENDING_ACTION
@@ -858,6 +866,6 @@ def on_submit(
     if current.name:
         results = {**results, current.name: value}
     for name, build in current.derives:
-        results = {**results, name: build(value)}
+        results = {**results, name: build(value, cards)}
     target = next_step(state.flow, state.step, value)
     return issue(state.flow, state.feature, target, revision, ids, lang, render, results=results)

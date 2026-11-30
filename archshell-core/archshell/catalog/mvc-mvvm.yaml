@@ -1,0 +1,18 @@
+# Pattern card mvc-mvvm, distilled from 02-ARQUITECTURA/MVC-MVVM/docs/MVC-MVVM-VS-OTRAS.md sections 5-6
+# (the authoring source only; never read at runtime).
+schema: "archshell/pattern-card/v1"
+id: "mvc-mvvm"
+title: "MVC / MVVM"
+patterns: ["mvc-mvvm"]
+provenance: "02-ARQUITECTURA/MVC-MVVM"
+signals:
+  - "server-rendered web or XAML UI"
+  - "stateful screens"
+anti_signals:
+  - "the view is only JSON"
+  - "trivial screens"
+combines_with: ["clean", "frontend", "hexagonal", "layered", "modular-monolith"]
+excludes: []
+discriminators:
+  - {id: "stateful_screens", driver: "deployment_model"}
+weights: {}

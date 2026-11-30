@@ -323,13 +323,20 @@ def cmd_submit(feature: str, message: Message, store: StateStore, lang: str) -> 
         state = store.read(feature)
         # Only a pending step with an output schema uses `max_retries`; any
         # other submit never reads the config, so an invalid one cannot block it.
-        retries = {}
+        options: dict[str, Any] = {}
         if state is not None and not state.ended and state.pending_step.output_schema:
-            retries["max_retries"] = _load_config_or_refuse(store.root).max_retries
+            options["max_retries"] = _load_config_or_refuse(store.root).max_retries
+        # Only a step that derives (scores the drivers) needs the pattern
+        # cards; they are loaded once per process, and the domain gets them
+        # as plain data.
+        if state is not None and not state.ended and state.pending_step.derives:
+            from archshell.adapters import pattern_cards
+
+            options["cards"] = pattern_cards.load()
         outcome = workflow.on_submit(
             state, submission, fresh_ids(),
             validate=output_schemas.validate, render=catalogs.render, lang=lang,
-            decode=decode_json_text, **retries,
+            decode=decode_json_text, **options,
         )
         if isinstance(outcome, workflow.Refusal):
             if outcome.code == "invalid_output":

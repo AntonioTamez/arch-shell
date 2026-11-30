@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "archshell/pattern-card/v1",
+  "title": "ArchShell pattern card",
+  "description": "One shipped pattern card, archshell/catalog/<id>.yaml: the patterns it proposes, when it fits, which cards it combines with or excludes, the discriminator questions that tell it apart, and its driver weights. The loader also checks what this schema cannot state: the file stem equals `id`; `patterns`, `combines_with` and `excludes` are sorted; links are symmetric, name existing cards, never the card itself, and never the same card in both lists; discriminator ids are unique and each forms a valid message key; every weight is in -1..1 with no surrounding whitespace.",
+  "type": "object",
+  "properties": {
+    "schema": {"const": "archshell/pattern-card/v1"},
+    "id": {"$ref": "#/$defs/card_id"},
+    "title": {"type": "string", "minLength": 1},
+    "patterns": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {"$ref": "#/$defs/pattern"}
+    },
+    "provenance": {"type": "string", "pattern": "^02-ARQUITECTURA/[A-Z]+(-[A-Z]+)*$"},
+    "signals": {"$ref": "#/$defs/texts"},
+    "anti_signals": {"$ref": "#/$defs/texts"},
+    "combines_with": {"$ref": "#/$defs/card_ids"},
+    "excludes": {"$ref": "#/$defs/card_ids"},
+    "discriminators": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+          "driver": {"$ref": "#/$defs/driver"}
+        },
+        "required": ["id", "driver"],
+        "additionalProperties": false
+      }
+    },
+    "weights": {
+      "type": "object",
+      "properties": {
+        "audit_needs": {"$ref": "#/$defs/values/audit_needs"},
+        "deployment_model": {"$ref": "#/$defs/values/deployment_model"},
+        "domain_complexity": {"$ref": "#/$defs/values/domain_complexity"},
+        "integrations": {"$ref": "#/$defs/values/integrations"},
+        "read_write_asymmetry": {"$ref": "#/$defs/values/read_write_asymmetry"},
+        "scale": {"$ref": "#/$defs/values/scale"},
+        "team_size": {"$ref": "#/$defs/values/team_size"}
+      },
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "schema", "id", "title", "patterns", "provenance", "signals", "anti_signals",
+    "combines_with", "excludes", "discriminators", "weights"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "card_id": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"},
+    "card_ids": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/card_id"}},
+    "pattern": {
+      "enum": [
+        "clean", "cqrs", "ddd", "event-driven", "event-sourcing", "frontend", "hexagonal",
+        "layered", "microkernel", "microservices", "modular-monolith", "mvc-mvvm", "onion",
+        "pipes-and-filters", "screaming", "serverless", "vertical-slice"
+      ]
+    },
+    "texts": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"type": "string", "minLength": 1}
+    },
+    "driver": {
+      "enum": [
+        "audit_needs", "deployment_model", "domain_complexity", "integrations",
+        "read_write_asymmetry", "scale", "team_size"
+      ]
+    },
+    "weight": {"type": "string", "pattern": "^-?(0(\\.[0-9]+)?|1(\\.0+)?)$"},
+    "values": {
+      "audit_needs": {
+        "type": "object",
+        "propertyNames": {"enum": ["none", "basic", "strict"]},
+        "additionalProperties": {"$ref": "#/$defs/weight"}
+      },
+      "deployment_model": {
+        "type": "object",
+        "propertyNames": {"enum": ["monolith", "services", "serverless"]},
+        "additionalProperties": {"$ref": "#/$defs/weight"}
+      },
+      "domain_complexity": {
+        "type": "object",
+        "propertyNames": {"enum": ["low", "medium", "high"]},
+        "additionalProperties": {"$ref": "#/$defs/weight"}
+      },
+      "integrations": {
+        "type": "object",
+        "propertyNames": {"enum": ["none", "few", "many"]},
+        "additionalProperties": {"$ref": "#/$defs/weight"}
+      },
+      "read_write_asymmetry": {
+        "type": "object",
+        "propertyNames": {"enum": ["balanced", "read_heavy", "write_heavy"]},
+        "additionalProperties": {"$ref": "#/$defs/weight"}
+      },
+      "scale": {
+        "type": "object",
+        "propertyNames": {"enum": ["small", "medium", "large"]},
+        "additionalProperties": {"$ref": "#/$defs/weight"}
+      },
+      "team_size": {
+        "type": "object",
+        "propertyNames": {"enum": ["solo", "small", "large"]},
+        "additionalProperties": {"$ref": "#/$defs/weight"}
+      }
+    }
+  }
+}

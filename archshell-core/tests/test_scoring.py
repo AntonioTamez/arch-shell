@@ -1,4 +1,5 @@
-"""Provisional pattern scoring (story 2.1): both proposals, ties, and determinism."""
+"""Provisional pattern scoring (story 2.1) over the shipped cards (story 2.3):
+both proposals, ties, and determinism."""
 
 from __future__ import annotations
 
@@ -9,10 +10,16 @@ from pathlib import Path
 import pytest
 
 import archshell
+from archshell.adapters import pattern_cards
 from archshell.domain import charter, scoring
-from archshell.domain.scoring import Card, propose
+from archshell.domain.scoring import Card
 
 SCHEMAS = Path(archshell.__file__).resolve().parent / "schemas"
+CARDS = pattern_cards.load()
+
+
+def propose(drivers, cards=CARDS, **options):
+    return scoring.propose(drivers, cards, **options)
 
 
 def modules(*names: str) -> dict:
@@ -47,22 +54,24 @@ def test_same_drivers_give_the_same_proposal():
 
 
 def test_scores_are_reported_by_card_id():
-    assert propose(modules("A", "B")).scores == (
-        ("clean", Decimal("0.5")), ("clean-screaming", Decimal("1"))
-    )
+    scores = propose(modules("A", "B")).scores
+    assert [card for card, _ in scores] == sorted(card.id for card in CARDS)
+    assert dict(scores) == {
+        card.id: {"clean": Decimal("0.5"), "clean-screaming": Decimal("1")}.get(card.id, Decimal("0"))
+        for card in CARDS
+    }
 
 
 def test_a_tie_goes_to_the_smaller_card_id_in_codepoint_order():
-    same = lambda drivers: Decimal("1")  # noqa: E731
-    cards = (Card("b", "B", ("screaming",), same), Card("B", "Upper", ("clean",), same),
-             Card("a", "A", ("clean",), same))
+    cards = (Card("b", "B", ("screaming",)), Card("B", "Upper", ("clean",)),
+             Card("a", "A", ("clean",)))  # each scores 0 under the provisional rule
     assert propose({}, cards).card == "B"  # "B" (U+0042) sorts before "a" and "b"
     assert propose({}, tuple(reversed(cards))).card == "B"
 
 
 def test_a_card_must_score_a_decimal():
     with pytest.raises(TypeError):
-        propose({}, (Card("x", "X", ("clean",), lambda drivers: 1.0),))
+        propose({}, (Card("x", "X", ("clean",)),), score=lambda card, drivers: 1.0)
     with pytest.raises(ValueError):
         propose({}, ())
 
@@ -80,7 +89,7 @@ def test_schemas_hold_the_domain_driver_enums():
 def test_every_card_pattern_is_a_charter_pattern():
     schema = json.loads((SCHEMAS / "charter-v1.json").read_bytes().decode("utf-8"))
     allowed = set(schema["properties"]["patterns"]["items"]["enum"])
-    assert {p for card in scoring.CARDS for p in card.patterns} == allowed
+    assert {p for card in CARDS for p in card.patterns} == allowed
 
 
 def test_a_kept_proposal_reads_back_as_scored_without_scores():

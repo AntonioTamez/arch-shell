@@ -1,0 +1,31 @@
+# Pattern card microservices, distilled from 02-ARQUITECTURA/MICROSERVICIOS/docs/MICROSERVICIOS-VS-OTRAS.md sections 4-5
+# (the authoring source only; never read at runtime).
+schema: "archshell/pattern-card/v1"
+id: "microservices"
+title: "Microservices"
+patterns: ["microservices"]
+provenance: "02-ARQUITECTURA/MICROSERVICIOS"
+signals:
+  - "several teams deploy independently"
+  - "very different scale per part"
+  - "stable boundaries"
+anti_signals:
+  - "new project or unclear domain"
+  - "one small team"
+  - "no tolerance for partial failure"
+combines_with: ["clean", "clean-screaming", "cqrs", "ddd", "event-driven", "event-sourcing", "hexagonal", "vertical-slice"]
+excludes: ["modular-monolith"]
+discriminators:
+  - {id: "independent_releases", driver: "team_size"}
+weights:
+  deployment_model:
+    monolith: "-0.6"
+    services: "0.6"
+    serverless: "-0.2"
+  scale:
+    small: "-0.4"
+    large: "0.4"
+  team_size:
+    solo: "-0.6"
+    small: "-0.3"
+    large: "0.5"

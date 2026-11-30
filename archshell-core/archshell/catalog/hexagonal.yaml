@@ -1,0 +1,27 @@
+# Pattern card hexagonal, distilled from 02-ARQUITECTURA/HEXAGONAL/docs/HEXAGONAL-VS-CLEAN.md sections 5-6
+# (the authoring source only; never read at runtime).
+schema: "archshell/pattern-card/v1"
+id: "hexagonal"
+title: "Hexagonal"
+patterns: ["hexagonal"]
+provenance: "02-ARQUITECTURA/HEXAGONAL"
+signals:
+  - "many entry points"
+  - "swappable technologies"
+  - "testing without the UI or the database"
+anti_signals:
+  - "CRUD"
+  - "throwaway prototype"
+  - "script"
+combines_with: ["clean", "ddd", "microkernel", "microservices", "mvc-mvvm", "onion", "serverless", "vertical-slice"]
+excludes: ["layered"]
+discriminators:
+  - {id: "swappable_technologies", driver: "integrations"}
+weights:
+  domain_complexity:
+    low: "-0.3"
+    high: "0.2"
+  integrations:
+    none: "-0.3"
+    few: "0.2"
+    many: "0.5"

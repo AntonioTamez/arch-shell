@@ -1,0 +1,24 @@
+# Pattern card ddd, distilled from 02-ARQUITECTURA/DDD/docs/DDD-VS-ARQUITECTURAS.md sections 4-5
+# (the authoring source only; never read at runtime).
+schema: "archshell/pattern-card/v1"
+id: "ddd"
+title: "DDD"
+patterns: ["ddd"]
+provenance: "02-ARQUITECTURA/DDD"
+signals:
+  - "rich, changing rules with invariants"
+  - "long-lived system"
+  - "access to domain experts"
+anti_signals:
+  - "CRUD"
+  - "prototype"
+  - "no access to the business"
+combines_with: ["clean", "clean-screaming", "cqrs", "event-driven", "event-sourcing", "hexagonal", "layered", "microservices", "modular-monolith", "onion", "screaming", "vertical-slice"]
+excludes: []
+discriminators:
+  - {id: "invariants", driver: "domain_complexity"}
+weights:
+  domain_complexity:
+    low: "-0.6"
+    medium: "0.1"
+    high: "0.6"

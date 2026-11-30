@@ -44,7 +44,13 @@
       "type": "array",
       "minItems": 1,
       "uniqueItems": true,
-      "items": {"enum": ["clean", "screaming"]}
+      "items": {
+        "enum": [
+          "clean", "cqrs", "ddd", "event-driven", "event-sourcing", "frontend", "hexagonal",
+          "layered", "microkernel", "microservices", "modular-monolith", "mvc-mvvm", "onion",
+          "pipes-and-filters", "screaming", "serverless", "vertical-slice"
+        ]
+      }
     },
     "request": {"type": "string", "minLength": 1}
   },
