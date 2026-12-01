@@ -10,17 +10,25 @@ load it.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 
 from archshell.adapters import yaml_read
 from archshell.adapters.files import format_errors, path_of, write_text
-from archshell.domain import layout
+from archshell.domain import layout, scoring
 from archshell.render.yaml_emit import Ordered, emit
 
 
 @dataclass(frozen=True)
 class Config:
     max_retries: int = layout.DEFAULT_MAX_RETRIES
+    # The FR-4 thresholds; optional `config.yaml` fields, quoted decimals.
+    proposal_min_score: Decimal = scoring.DEFAULT_MIN_SCORE
+    proposal_min_margin: Decimal = scoring.DEFAULT_MIN_MARGIN
+
+    @property
+    def policy(self) -> scoring.Policy:
+        return scoring.Policy(self.proposal_min_score, self.proposal_min_margin)
 
 
 class InvalidConfig(Exception):
@@ -71,4 +79,9 @@ def load_config(root: Path) -> Config:
     if errors:
         raise InvalidConfig(errors)
     assert isinstance(data, dict)
-    return Config(max_retries=data.get("max_retries", layout.DEFAULT_MAX_RETRIES))
+    # The schema admits only quoted decimals in 0..1, so `Decimal` parses them.
+    return Config(
+        max_retries=data.get("max_retries", layout.DEFAULT_MAX_RETRIES),
+        proposal_min_score=Decimal(data.get("proposal_min_score", scoring.DEFAULT_MIN_SCORE)),
+        proposal_min_margin=Decimal(data.get("proposal_min_margin", scoring.DEFAULT_MIN_MARGIN)),
+    )

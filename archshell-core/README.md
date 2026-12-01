@@ -36,6 +36,41 @@ names a missing card, the card itself, a card that does not list it back, or
 the same card in both `combines_with` and `excludes`. Weights key only driver
 values other than `unknown`.
 
+## Scoring and the proposal policy
+
+`domain/scoring.py` turns the drivers into one proposal and its FR-4
+verdict, in `Decimal` only (no float anywhere on the path), so the same
+drivers give the same scores, ranking, and verdict on every OS. The model
+takes no part.
+
+1. **Score.** A card's score is the sum of the weights its drivers' values
+   match, divided by the sum of each weighted driver's largest positive
+   weight, clamped to 0..1. An `unknown` (or absent) driver adds 0; a card
+   with no positive weight scores 0. For example, Clean (`domain_complexity`
+   low -0.3, medium 0.2, high 0.4) scores 0.5 for `medium` and 1 for `high`.
+2. **Rank.** By score, highest first; a tie goes to the smaller card id in
+   codepoint order.
+3. **Combine.** Start from the top card; walk the rest in rank order and add
+   each card that also reaches the min score and that every chosen card lists
+   in `combines_with`. The proposal's `patterns` are the chosen cards' sorted
+   union; its title joins their titles with ` + ` in rank order.
+4. **Verdict.** Each FR-4 criterion that fails is named, in this order:
+   `score` (the top score is below the min score), `margin` (the top score
+   leads the best card left out of the combination, 0 when there is none, by
+   less than the min margin), `critical_unknown` (an `unknown` driver is
+   critical: re-ranking with some other value of its enum changes the top
+   card; an `unknown` no value of which changes it does not block), and
+   `excludes` (a card that reaches the min score excludes a chosen card, or
+   is excluded by one). An empty verdict is an automatic proposal, shown in
+   the `confirm`; any other ends the `bootstrap` flow in the `no_proposal`
+   report.
+
+The thresholds default to 0.75 (min score) and 0.15 (min margin). The
+optional `archshell/config/v1` fields `proposal_min_score` and
+`proposal_min_margin` override them; each is a quoted decimal in 0..1 with at
+most 6 decimal places (`proposal_min_score: "0.8"`), and an invalid value is
+refused with `invalid_config`.
+
 Each discriminator's question lives in the message catalogs as
 `discriminator.<card>.<id>`, with any `-` in the card id written `_` (for
 example `discriminator.event_driven.many_react_to_one_fact`); every key needs

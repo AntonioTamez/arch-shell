@@ -321,18 +321,28 @@ def cmd_submit(feature: str, message: Message, store: StateStore, lang: str) -> 
 
     with store.locked(feature):
         state = store.read(feature)
-        # Only a pending step with an output schema uses `max_retries`; any
-        # other submit never reads the config, so an invalid one cannot block it.
+        # Only a pending step with an output schema (`max_retries`) or derives
+        # (the proposal policy) reads the config; any other submit never does,
+        # so an invalid one cannot block it.
         options: dict[str, Any] = {}
-        if state is not None and not state.ended and state.pending_step.output_schema:
-            options["max_retries"] = _load_config_or_refuse(store.root).max_retries
+        pending = state.pending_step if state is not None and not state.ended else None
+        config = (
+            _load_config_or_refuse(store.root)
+            if pending is not None and (pending.output_schema or pending.derives)
+            else None
+        )
+        if pending is not None and pending.output_schema:
+            assert config is not None
+            options["max_retries"] = config.max_retries
         # Only a step that derives (scores the drivers) needs the pattern
-        # cards; they are loaded once per process, and the domain gets them
-        # as plain data.
-        if state is not None and not state.ended and state.pending_step.derives:
+        # cards and the proposal policy; the cards are loaded once per
+        # process, and the domain gets both as plain data.
+        if pending is not None and pending.derives:
             from archshell.adapters import pattern_cards
 
+            assert config is not None
             options["cards"] = pattern_cards.load()
+            options["policy"] = config.policy
         outcome = workflow.on_submit(
             state, submission, fresh_ids(),
             validate=output_schemas.validate, render=catalogs.render, lang=lang,

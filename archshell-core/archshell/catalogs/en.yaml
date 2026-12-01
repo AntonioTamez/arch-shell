@@ -26,6 +26,7 @@ messages:
   flow.bootstrap.confirm.decline: "Decline"
   flow.bootstrap.done: "Charter written: .archshell/charter/base.yaml and architecture.yaml record {patterns}."
   flow.bootstrap.override: "Proposal declined: nothing was written. Choosing your own patterns (the override) arrives in a later release."
+  flow.bootstrap.no_proposal: "No confident proposal yet: the drivers do not single out one architecture clearly enough, so nothing was written. Questions that settle it arrive in a later release."
   flow.declined: "Declined: the flow ended and nothing was written."
   error.no_pending_action: "there is no pending action to submit"
   error.submit_schema: "submit message schema must be {schema}"

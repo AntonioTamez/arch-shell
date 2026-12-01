@@ -26,6 +26,7 @@ messages:
   flow.bootstrap.confirm.decline: "Rechazar"
   flow.bootstrap.done: "Charter escrito: .archshell/charter/base.yaml y architecture.yaml registran {patterns}."
   flow.bootstrap.override: "Propuesta rechazada: no se escribió nada. Elegir tus propios patrones (la anulación) llegará en una versión posterior."
+  flow.bootstrap.no_proposal: "Todavía no hay una propuesta confiable: los drivers no señalan una sola arquitectura con suficiente claridad, así que no se escribió nada. Las preguntas que lo resuelven llegarán en una versión posterior."
   flow.declined: "Rechazado: el flujo terminó y no se escribió nada."
   error.no_pending_action: "no hay ninguna acción pendiente que enviar"
   error.submit_schema: "el esquema del mensaje submit debe ser {schema}"

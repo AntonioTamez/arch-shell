@@ -1,26 +1,41 @@
-"""Pattern cards and provisional scoring: drivers -> one proposal.
+"""Pattern cards and deterministic scoring: drivers -> one proposal and its verdict.
 
-Pure (AD-4), `Decimal` only. A `Card` is plain data: the engine shell loads
-the shipped `archshell/pattern-card/v1` catalog (`adapters.pattern_cards`)
-and hands the cards in; the domain never reads files. Scoring is still the
-story 2.1 tracer rule (`provisional_score`); story 2.4 replaces it with the
-cards' weights. Ties break by card id in codepoint order, so the same drivers
-always give the same proposal.
+Pure (AD-4), `Decimal` only: no float anywhere on the path. A `Card` is plain
+data: the engine shell loads the shipped `archshell/pattern-card/v1` catalog
+(`adapters.pattern_cards`) and hands the cards in; the domain never reads
+files. The model takes no part in scoring (FR-2).
+
+Order of evaluation: score every card (`score`) -> rank by `(-score, id)`, so
+a tie goes to the smaller card id in codepoint order -> build the combination
+greedily from the top card (`combination`) -> the FR-4 verdict (`verdict`):
+every criterion that fails, empty when the proposal is automatic.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from decimal import Decimal
+from decimal import ROUND_HALF_EVEN, Context, Decimal
 from types import MappingProxyType
 from typing import Any
 
-# A driver-establishing request needs at least this many business modules for
-# the module-per-folder (Screaming) layout to pay off.
-SCREAMING_MIN_MODULES = 2
-
 DISCRIMINATOR_PREFIX = "discriminator"
+
+UNKNOWN = "unknown"
+
+# The FR-4 criteria a verdict names when they fail, in this order.
+SCORE = "score"
+MARGIN = "margin"
+CRITICAL_UNKNOWN = "critical_unknown"
+EXCLUDES = "excludes"
+CRITERIA = (SCORE, MARGIN, CRITICAL_UNKNOWN, EXCLUDES)
+
+ZERO = Decimal("0")
+ONE = Decimal("1")
+
+# A fixed arithmetic context, so no process-wide `decimal` setting can change
+# a score: the same drivers give the same scores on every OS.
+_CONTEXT = Context(prec=28, rounding=ROUND_HALF_EVEN)
 
 
 @dataclass(frozen=True)
@@ -51,11 +66,38 @@ class Card:
 
 
 @dataclass(frozen=True)
+class Policy:
+    """The FR-4 thresholds: the top score must reach `min_score`, and beat the
+    best card left out of the combination by at least `min_margin`."""
+
+    min_score: Decimal
+    min_margin: Decimal
+
+
+DEFAULT_MIN_SCORE = Decimal("0.75")
+DEFAULT_MIN_MARGIN = Decimal("0.15")
+DEFAULT_POLICY = Policy(DEFAULT_MIN_SCORE, DEFAULT_MIN_MARGIN)
+
+
+@dataclass(frozen=True)
 class Proposal:
+    """The proposed combination. `card` is the top card's id and `cards` every
+    card in the combination in rank order; `patterns` is their sorted union and
+    `title` their titles joined with ` + ` in rank order. `failed` names the
+    FR-4 criteria that fail (`CRITERIA` order), empty when it is automatic.
+    `scores` are every card's score by card id (not kept in state)."""
+
     card: str
     title: str
     patterns: tuple[str, ...]
     scores: tuple[tuple[str, Decimal], ...]
+    cards: tuple[str, ...] = ()
+    failed: tuple[str, ...] = ()
+
+    @property
+    def automatic(self) -> bool:
+        """True when every FR-4 criterion holds: the proposal goes to the confirm."""
+        return not self.failed
 
 
 def discriminator_key(card_id: str, discriminator_id: str) -> str:
@@ -66,43 +108,162 @@ def discriminator_key(card_id: str, discriminator_id: str) -> str:
 
 def as_result(proposal: Proposal) -> dict[str, Any]:
     """The proposal as kept in cursor state (JSON data; scores are not kept)."""
-    return {"card": proposal.card, "title": proposal.title, "patterns": list(proposal.patterns)}
+    return {
+        "card": proposal.card,
+        "cards": list(proposal.cards),
+        "title": proposal.title,
+        "patterns": list(proposal.patterns),
+        "failed": list(proposal.failed),
+    }
 
 
 def from_result(result: Mapping[str, Any]) -> Proposal:
-    """A proposal kept with `as_result`, as it was scored and shown."""
-    return Proposal(result["card"], result["title"], tuple(result["patterns"]), ())
+    """A proposal kept with `as_result`, as it was scored and shown. A proposal
+    kept before combinations and verdicts (no `cards`, no `failed`) is its one
+    card, accepted as shown."""
+    return Proposal(
+        result["card"],
+        result["title"],
+        tuple(result["patterns"]),
+        (),
+        tuple(result.get("cards", (result["card"],))),
+        tuple(result.get("failed", ())),
+    )
 
 
-def _module_count(drivers: Mapping[str, Any]) -> int:
-    modules = drivers.get("modules")
-    return len(modules) if isinstance(modules, list) else 0
+def is_automatic(result: Any) -> bool:
+    """True when a proposal kept with `as_result` fails no FR-4 criterion."""
+    return isinstance(result, Mapping) and not result.get("failed")
 
 
-def provisional_score(card: Card, drivers: Mapping[str, Any]) -> Decimal:
-    """The story 2.1 tracer rule: Clean + Screaming scores 1 when the drivers
-    name two or more modules (else 0), Clean 0.5, every other card 0."""
-    if card.id == "clean-screaming":
-        return Decimal("1") if _module_count(drivers) >= SCREAMING_MIN_MODULES else Decimal("0")
-    if card.id == "clean":
-        return Decimal("0.5")
-    return Decimal("0")
+def _value(drivers: Mapping[str, Any], driver: str) -> Any:
+    return drivers.get(driver, UNKNOWN)
+
+
+def score(card: Card, drivers: Mapping[str, Any]) -> Decimal:
+    """The card's score in 0..1: the sum of the weights its drivers' values
+    match, divided by the sum of each weighted driver's largest positive
+    weight, clamped to 0..1. An `unknown` (or absent) driver adds 0; a card
+    with no positive weight scores 0."""
+    matched = ZERO
+    best = ZERO
+    for driver, values in card.weights.items():
+        best = _CONTEXT.add(best, max((w for w in values.values() if w > ZERO), default=ZERO))
+        value = _value(drivers, driver)
+        if value != UNKNOWN and value in values:
+            matched = _CONTEXT.add(matched, values[value])
+    if best == ZERO or matched <= ZERO:
+        return ZERO
+    return min(_CONTEXT.divide(matched, best), ONE)
 
 
 Scorer = Callable[[Card, Mapping[str, Any]], Decimal]
 
 
-def propose(
-    drivers: Mapping[str, Any], cards: Sequence[Card], score: Scorer = provisional_score
-) -> Proposal:
-    """The highest-scoring card; a tie goes to the smaller card id (codepoints)."""
+def rank(
+    drivers: Mapping[str, Any], cards: Sequence[Card], scorer: Scorer = score
+) -> list[tuple[Decimal, Card]]:
+    """Every card with its score, best first; a tie goes to the smaller card
+    id in codepoint order."""
     if not cards:
         raise ValueError("no pattern cards to score")
-    scored = [(score(card, drivers), card) for card in cards]
+    scored = [(scorer(card, drivers), card) for card in cards]
     for value, card in scored:
         if not isinstance(value, Decimal):
             raise TypeError(f"card {card.id} scored a {type(value).__name__}, not a Decimal")
-    scored.sort(key=lambda pair: (-pair[0], pair[1].id))
-    best = scored[0][1]
-    scores = tuple(sorted((card.id, value) for value, card in scored))
-    return Proposal(best.id, best.title, best.patterns, scores)
+    # Two stable sorts and no arithmetic (Decimal comparison is exact), so no
+    # `decimal` context setting can reorder the ranking.
+    scored.sort(key=lambda pair: pair[1].id)
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    return scored
+
+
+@dataclass(frozen=True)
+class Combination:
+    """The greedy combination over a ranking: the chosen cards in rank order,
+    the best score among the cards left out (0 when none is), and whether a
+    card that reached the min score excludes a chosen card."""
+
+    chosen: tuple[Card, ...]
+    runner_up: Decimal
+    conflict: bool
+
+
+def combination(ranked: Sequence[tuple[Decimal, Card]], min_score: Decimal) -> Combination:
+    """Start from the top card; walk the rest in rank order and add each card
+    that also reaches `min_score` and that every chosen card lists in
+    `combines_with`. A left-out card that reaches `min_score` but excludes a
+    card of the final combination (or is excluded by one) is the excludes
+    conflict, checked once the walk is over so a card chosen later counts."""
+    chosen = [ranked[0][1]]
+    left_out: list[tuple[Decimal, Card]] = []
+    for value, card in ranked[1:]:
+        if value >= min_score and all(card.id in c.combines_with for c in chosen):
+            chosen.append(card)
+        else:
+            left_out.append((value, card))
+    conflict = any(
+        value >= min_score and (c.id in card.excludes or card.id in c.excludes)
+        for value, card in left_out
+        for c in chosen
+    )
+    runner_up = max((value for value, _ in left_out), default=ZERO)
+    return Combination(tuple(chosen), runner_up, conflict)
+
+
+def critical_drivers(
+    drivers: Mapping[str, Any],
+    cards: Sequence[Card],
+    enums: Mapping[str, Sequence[str]],
+    scorer: Scorer = score,
+) -> tuple[str, ...]:
+    """The `unknown` (or absent) drivers for which some value of their enum,
+    other than `unknown`, changes the top card: each is re-ranked with every
+    such value (PRD glossary, FR-4). Sorted by driver name."""
+    top = rank(drivers, cards, scorer)[0][1].id
+    critical = []
+    for driver in sorted(enums):
+        if _value(drivers, driver) != UNKNOWN:
+            continue
+        for value in enums[driver]:
+            if value == UNKNOWN:
+                continue
+            if rank({**drivers, driver: value}, cards, scorer)[0][1].id != top:
+                critical.append(driver)
+                break
+    return tuple(critical)
+
+
+def propose(
+    drivers: Mapping[str, Any],
+    cards: Sequence[Card],
+    enums: Mapping[str, Sequence[str]],
+    policy: Policy = DEFAULT_POLICY,
+    score: Scorer = score,
+) -> Proposal:
+    """The proposed combination for `drivers` and its FR-4 verdict.
+
+    `enums` are every driver's values (`charter.DRIVERS`), enumerated by the
+    critical-driver check. `score` is injectable for tests.
+    """
+    ranked = rank(drivers, cards, score)
+    top_score, top = ranked[0]
+    combo = combination(ranked, policy.min_score)
+    failed = []
+    if top_score < policy.min_score:
+        failed.append(SCORE)
+    if _CONTEXT.subtract(top_score, combo.runner_up) < policy.min_margin:
+        failed.append(MARGIN)
+    if critical_drivers(drivers, cards, enums, score):
+        failed.append(CRITICAL_UNKNOWN)
+    if combo.conflict:
+        failed.append(EXCLUDES)
+    chosen = combo.chosen
+    return Proposal(
+        card=top.id,
+        title=" + ".join(card.title for card in chosen),
+        patterns=tuple(sorted({p for card in chosen for p in card.patterns})),
+        scores=tuple(sorted((card.id, value) for value, card in ranked)),
+        cards=tuple(card.id for card in chosen),
+        failed=tuple(failed),
+    )
