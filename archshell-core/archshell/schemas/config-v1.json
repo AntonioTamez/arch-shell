@@ -12,8 +12,21 @@
       "type": "integer",
       "minimum": 0,
       "maximum": 10
+    },
+    "proposal_min_score": {
+      "$ref": "#/$defs/unit_decimal"
+    },
+    "proposal_min_margin": {
+      "$ref": "#/$defs/unit_decimal"
     }
   },
   "required": ["schema"],
-  "additionalProperties": false
+  "additionalProperties": false,
+  "$defs": {
+    "unit_decimal": {
+      "description": "A decimal in 0..1, quoted so it is read exactly (never as a float), e.g. \"0.75\".",
+      "type": "string",
+      "pattern": "^(0([.][0-9]{1,6})?|1([.]0{1,6})?)$"
+    }
+  }
 }

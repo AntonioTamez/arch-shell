@@ -1,4 +1,4 @@
-"""The `bootstrap` selection tracer (story 2.1): from a request to `architecture.yaml`.
+"""The `bootstrap` selection flow: from a request to `architecture.yaml`.
 
 A `ScriptedHost` (conftest) follows `commands/init.md` (the `run.md` loop with
 the feature fixed to `bootstrap`) with scripted replies: the developer's typed
@@ -22,7 +22,7 @@ import pytest
 from conftest import ScriptedHost, tree
 
 from archshell.adapters import catalogs, extensions, journal, yaml_read
-from archshell.domain import charter, layout, scoring, workflow
+from archshell.domain import layout, scoring, workflow
 from archshell.engine import cli
 
 PINNED_ENGINE = [sys.executable, str(Path(__file__).parent / "pinned_engine.py")]
@@ -41,17 +41,27 @@ SPANISH_REQUEST = (
     "Un sistema de clínica donde el personal agenda citas, registra pacientes"
     " y factura las visitas."
 )
+# Drivers whose proposal (Modular Monolith + Screaming) passes every FR-4
+# criterion; `scale` and `read_write_asymmetry` stay unknown, and neither is
+# critical (no value of either changes the top card).
 THREE_MODULES = {
     "domain_complexity": "medium",
     "audit_needs": "basic",
+    "deployment_model": "monolith",
+    "integrations": "none",
     "scale": "unknown",
+    "team_size": "small",
     "modules": [
         {"name": "Appointments", "capabilities": ["schedule appointments", "cancel appointments"]},
         {"name": "Patients", "capabilities": ["register patients"]},
         {"name": "Billing", "capabilities": ["bill visits"]},
     ],
 }
+# Every driver unknown: no card scores, so there is no confident proposal.
 ONE_MODULE = {"modules": [{"name": "Links", "capabilities": ["shorten a URL"]}]}
+PROPOSED = "Modular Monolith + Screaming"
+PATTERNS = ["modular-monolith", "screaming"]
+NO_PROPOSAL_TYPES = ["ask", "llm_task", "report"]
 
 FLOW_TYPES = ["ask", "llm_task", "confirm", "done"]
 BASE = ".archshell/charter/base.yaml"
@@ -105,30 +115,30 @@ def test_clear_clean_screaming_request_writes_the_charter(tmp_path):
     # The prompt carries the request; the confirm names the proposal.
     assert REQUEST.encode("utf-8") in host.prompts[0]
     assert flow[2]["question"] == EN["flow.bootstrap.confirm.question"].format(
-        patterns="Clean + Screaming", modules="Appointments, Patients, Billing"
+        patterns=PROPOSED, modules="Appointments, Patients, Billing"
     )
-    assert flow[3]["summary"] == EN["flow.bootstrap.done"].format(patterns="Clean + Screaming")
+    assert flow[3]["summary"] == EN["flow.bootstrap.done"].format(patterns=PROPOSED)
     base = read_yaml(host, BASE)
     assert base == {
         "schema": "archshell/charter/v1",
         "decision": "automatic",
         "drivers": {
             "audit_needs": "basic",
-            "deployment_model": "unknown",
+            "deployment_model": "monolith",
             "domain_complexity": "medium",
-            "integrations": "unknown",
+            "integrations": "none",
             "read_write_asymmetry": "unknown",
             "scale": "unknown",
-            "team_size": "unknown",
+            "team_size": "small",
         },
         "modules": THREE_MODULES["modules"],
-        "patterns": ["clean", "screaming"],
+        "patterns": PATTERNS,
         "request": REQUEST,
     }
     assert read_yaml(host, ARCHITECTURE) == {
         "language": "csharp",
         "modules": ["Appointments", "Patients", "Billing"],
-        "patterns": ["clean", "screaming"],
+        "patterns": PATTERNS,
         "versions": {"core": "0.0.0-golden", "packs": {"archshell-dotnet": "0.0.0-golden"}},
     }
     assert not (host.root / ".archshell" / "txn.json").exists()
@@ -155,20 +165,96 @@ def test_clear_request_bytes_match_committed_sha256(tmp_path):
     assert actual == expected, f"bootstrap bytes differ; actual manifest lines:\n{actual}"
 
 
-def test_single_module_request_proposes_clean(tmp_path):
-    host = scripted(tmp_path, ONE_MODULE, request="A single-purpose URL shortener.")
+def test_no_confident_proposal_skips_the_confirm_and_writes_nothing(tmp_path):
+    host = new_host(
+        tmp_path, answers=["A single-purpose URL shortener."],
+        agent_replies=[json.dumps(ONE_MODULE)],
+    )
+    flow = host.run_flow("bootstrap", records=False)
+    assert [a["type"] for a in flow] == NO_PROPOSAL_TYPES
+    assert flow[-1]["summary"] == EN["flow.bootstrap.no_proposal"]
+    state = json.loads((host.root / ".archshell/state/bootstrap.yaml").read_bytes())
+    assert state["step"] == workflow.step_index("bootstrap", "no_proposal")
+    assert state["results"]["proposal"]["failed"] == ["score", "margin", "critical_unknown"]
+    nothing_charter_written(host)
+    assert not (host.root / ".archshell" / "config.yaml").exists()
+    # Terminal: nothing is pending.
+    code, reply = host.submit(host.submission(flow[-2], {"text": json.dumps(ONE_MODULE)}))
+    assert_refused(code, reply, "no_pending_action")
+
+
+@pytest.mark.parametrize(
+    ("drivers", "failed"),
+    [
+        (ONE_MODULE, ["score", "margin", "critical_unknown"]),
+        # Clean, DDD, and Onion combine at 1; Screaming, left out, also scores 1.
+        ({**ONE_MODULE, "domain_complexity": "high", "audit_needs": "none"}, ["margin"]),
+        # Screaming leads, but `deployment_model: monolith` would put Modular
+        # Monolith first: the unknown driver is critical.
+        ({**THREE_MODULES, "deployment_model": "unknown"}, ["critical_unknown"]),
+    ],
+)
+def test_each_failed_criterion_ends_in_the_no_proposal_report(
+    tmp_path, monkeypatch, drivers, failed
+):
+    engine = InProcess(tmp_path, monkeypatch)
+    report = engine.to_drivers_reply(drivers)
+    assert report["type"] == "report"
+    assert report["summary"] == EN["flow.bootstrap.no_proposal"]
+    state = json.loads((engine.root / ".archshell/state/bootstrap.yaml").read_bytes())
+    assert state["results"]["proposal"]["failed"] == failed
+    assert not (engine.root / ".archshell" / "charter").exists()
+    assert not (engine.root / ARCHITECTURE).exists()
+
+
+def test_spanish_no_proposal_report_is_in_es(tmp_path):
+    host = new_host(
+        tmp_path, "es", answers=[SPANISH_REQUEST], agent_replies=[json.dumps(ONE_MODULE)]
+    )
+    flow = host.run_flow("bootstrap", records=False)
+    assert flow[-1]["summary"] == ES["flow.bootstrap.no_proposal"]
+    nothing_charter_written(host)
+
+
+def test_non_critical_unknown_drivers_are_recorded_unknown(tmp_path):
+    host = scripted(tmp_path, THREE_MODULES)
     flow = host.run_flow("bootstrap", records=False)
     assert [a["type"] for a in flow] == FLOW_TYPES
-    assert "Clean," in flow[2]["question"] and "Screaming" not in flow[2]["question"]
-    assert read_yaml(host, BASE)["patterns"] == ["clean"]
-    assert read_yaml(host, ARCHITECTURE)["patterns"] == ["clean"]
+    drivers = read_yaml(host, BASE)["drivers"]
+    assert (drivers["scale"], drivers["read_write_asymmetry"]) == ("unknown", "unknown")
 
 
-def test_unestablished_drivers_are_recorded_unknown(tmp_path):
-    drivers = {name: "unknown" for name in charter.DRIVERS} | ONE_MODULE
-    host = scripted(tmp_path, drivers)
-    host.run_flow("bootstrap", records=False)
-    assert read_yaml(host, BASE)["drivers"] == {name: "unknown" for name in charter.DRIVERS}
+def test_config_thresholds_override_the_defaults(tmp_path, monkeypatch):
+    engine = InProcess(tmp_path, monkeypatch)
+    config = engine.root / ".archshell" / "config.yaml"
+    config.parent.mkdir()
+    # THREE_MODULES has a margin of 0.5 (1 against Clean's 0.5).
+    config.write_bytes(b'schema: "archshell/config/v1"\nproposal_min_margin: "0.6"\n')
+    report = engine.to_drivers_reply(THREE_MODULES)
+    assert report["summary"] == EN["flow.bootstrap.no_proposal"]
+    state = json.loads((engine.root / ".archshell/state/bootstrap.yaml").read_bytes())
+    assert state["results"]["proposal"]["failed"] == ["margin"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        b"proposal_min_score: 0.75",  # a float, not a quoted decimal
+        b'proposal_min_score: "1.5"',
+        b'proposal_min_margin: "-0.1"',
+        b'proposal_min_margin: " 0.1"',
+    ],
+)
+def test_an_invalid_threshold_is_refused_as_invalid_config(tmp_path, monkeypatch, line):
+    engine = InProcess(tmp_path, monkeypatch)
+    code, ask = engine.call("next", "--feature", "bootstrap")
+    task = engine.advance(ask, {"answer": REQUEST})
+    config = engine.root / ".archshell" / "config.yaml"
+    config.write_bytes(b'schema: "archshell/config/v1"\n' + line + b"\n")
+    code, reply = engine.submit(task, {"text": json.dumps(THREE_MODULES)})
+    assert_refused(code, reply, "invalid_config")
+    state = json.loads((engine.root / ".archshell/state/bootstrap.yaml").read_bytes())
+    assert state["action"]["type"] == "llm_task"  # the drivers task is still pending
 
 
 def test_declined_proposal_goes_to_the_override_placeholder_and_writes_nothing(tmp_path):
@@ -259,12 +345,12 @@ def test_spanish_run_renders_es_and_writes_the_en_bytes(tmp_path):
         ES["flow.bootstrap.ask.example_modules"], ES["flow.bootstrap.ask.example_single"]
     ]
     assert es_flow[2]["question"] == ES["flow.bootstrap.confirm.question"].format(
-        patterns="Clean + Screaming", modules="Appointments, Patients, Billing"
+        patterns=PROPOSED, modules="Appointments, Patients, Billing"
     )
     assert es_flow[2]["options"] == [
         ES["flow.bootstrap.confirm.accept"], ES["flow.bootstrap.confirm.decline"]
     ]
-    assert es_flow[3]["summary"] == ES["flow.bootstrap.done"].format(patterns="Clean + Screaming")
+    assert es_flow[3]["summary"] == ES["flow.bootstrap.done"].format(patterns=PROPOSED)
     for path in (BASE, ARCHITECTURE):
         assert file_bytes(es, path) == file_bytes(en, path), path
     # English apart from the verbatim request; module names are ASCII.
@@ -317,11 +403,15 @@ class InProcess:
         assert code == 0, reply
         return reply
 
-    def to_confirm(self, drivers: dict = THREE_MODULES) -> dict:
+    def to_drivers_reply(self, drivers: dict) -> dict:
+        """The action that follows accepting `drivers`."""
         code, ask = self.call("next", "--feature", "bootstrap")
         assert code == 0, ask
         task = self.advance(ask, {"answer": REQUEST})
-        confirm = self.advance(task, {"text": json.dumps(drivers)})
+        return self.advance(task, {"text": json.dumps(drivers)})
+
+    def to_confirm(self, drivers: dict = THREE_MODULES) -> dict:
+        confirm = self.to_drivers_reply(drivers)
         assert confirm["type"] == "confirm", confirm
         return confirm
 
@@ -379,8 +469,8 @@ def test_results_are_kept_in_state_for_later_steps(tmp_path, monkeypatch):
         "request": {"answer": REQUEST},
         "drivers": THREE_MODULES,
         "proposal": {
-            "card": "clean-screaming", "title": "Clean + Screaming",
-            "patterns": ["clean", "screaming"],
+            "card": "modular-monolith", "cards": ["modular-monolith", "screaming"],
+            "title": PROPOSED, "patterns": PATTERNS, "failed": [],
         },
     }
 
@@ -403,15 +493,15 @@ def test_state_missing_an_earlier_result_is_invalid_state(tmp_path, monkeypatch)
 def test_confirm_and_write_use_the_kept_proposal_not_a_rescoring(tmp_path, monkeypatch):
     engine = InProcess(tmp_path, monkeypatch)
     confirm = engine.to_confirm()
-    assert "Clean + Screaming" in confirm["question"]
-    other = scoring.Proposal("clean", "Clean", ("clean",), ())
-    monkeypatch.setattr(scoring, "propose", lambda drivers, cards: other)
+    assert PROPOSED in confirm["question"]
+    other = scoring.Proposal("clean", "Clean", ("clean",), (), ("clean",))
+    monkeypatch.setattr(scoring, "propose", lambda *args, **kwargs: other)
     code, again = engine.call("next", "--feature", "bootstrap")
     assert again["question"] == confirm["question"]
     done = engine.advance(confirm, {"confirmed": True})
-    assert "Clean + Screaming" in done["summary"]
+    assert PROPOSED in done["summary"]
     base = yaml_read.load((engine.root / BASE).read_bytes().decode("utf-8"))
-    assert base["patterns"] == ["clean", "screaming"]
+    assert base["patterns"] == PATTERNS
 
 
 def test_state_without_results_still_loads(tmp_path, monkeypatch):

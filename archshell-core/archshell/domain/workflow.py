@@ -114,28 +114,43 @@ class Step:
     # flow's generic declined report (`DECLINED`), which writes nothing.
     on_decline: str = ""
     # The step's branch on its kept value (for a `json_text` step, the parsed
-    # value): (predicate, step name) pairs, the first that holds names the next
-    # step; when none holds, the next step in order. Every target is a later
-    # step of the same flow with only unnamed steps before it (`flow_problems`).
+    # value; with `branch_on`, that kept result instead): (predicate, step
+    # name) pairs, the first that holds names the next step; when none holds,
+    # the next step in order. Every target is a later step of the same flow
+    # with no step that keeps a result before it (`flow_problems`).
     branches: tuple[tuple[Callable[[Any], bool], str], ...] = ()
+    # The name of a result this step keeps (its own name or one of its
+    # `derives`) whose value the `branches` predicates read. Empty: the step's
+    # own value.
+    branch_on: str = ""
     # Issuing this step hands the engine shell this effect (built from the
     # earlier results) to execute before the new state is written.
     effect: Callable[[Results], Any] | None = None
     # Further results kept when this step's result is accepted, each built
-    # from that (parsed) result and the pattern cards the engine shell loaded
-    # (`on_submit(cards=...)`): (name, builder) pairs.
-    derives: tuple[tuple[str, Callable[[Any, Sequence[scoring.Card]], Any]], ...] = ()
+    # from that (parsed) result, the pattern cards, and the proposal policy
+    # the engine shell loaded (`on_submit(cards=..., policy=...)`): (name,
+    # builder) pairs.
+    derives: tuple[
+        tuple[str, Callable[[Any, Sequence[scoring.Card], scoring.Policy], Any]], ...
+    ] = ()
 
     def prompt_text(self, results: Results) -> str:
         """An `llm_task`'s prompt: built from the results, else `text` itself."""
         return self.prompt(results) if self.prompt is not None else self.text
 
     def kept_names(self) -> tuple[str, ...]:
-        """The results names this step adds once its result is accepted."""
+        """The results names this step adds once its result is accepted. A
+        terminal step is never submitted, so it keeps nothing: its name is
+        only a branch target."""
+        if self.type in TERMINAL_STEP_TYPES:
+            return ()
         return ((self.name,) if self.name else ()) + tuple(name for name, _ in self.derives)
 
 
 LLM_TEXT_SCHEMA = "archshell/llm-text/v1"
+
+# `done` and `report` are terminal (AD-2).
+TERMINAL_STEP_TYPES = frozenset({"done", "report"})
 
 _PROBE_TASK = Step(
     "llm_task",
@@ -164,8 +179,15 @@ def _charter_write(results: Results) -> charter.CharterWrite:
     return charter.CharterWrite(_request(results), results["drivers"], _proposal(results))
 
 
-# The selection tracer (story 2.1): the developer's request, its drivers, a
-# provisional proposal, and on confirmation the written charter.
+def _score(drivers: Any, cards: Sequence[scoring.Card], policy: scoring.Policy) -> Any:
+    """The proposal for the accepted drivers and its FR-4 verdict, as kept."""
+    return scoring.as_result(scoring.propose(drivers, cards, charter.DRIVERS, policy))
+
+
+# The selection flow: the developer's request, its drivers, the scored
+# proposal, and on confirmation the written charter. A proposal that fails an
+# FR-4 criterion skips the confirm and ends in the `no_proposal` report, which
+# writes nothing (story 2.5 replaces it with questions and the top-two choice).
 _BOOTSTRAP: tuple[Step, ...] = (
     Step(
         "ask",
@@ -182,10 +204,13 @@ _BOOTSTRAP: tuple[Step, ...] = (
         prompt=lambda results: charter.drivers_prompt(_request(results)),
         json_text=True,
         check=charter.drivers_problems,
-        derives=(
-            ("proposal", lambda drivers, cards: scoring.as_result(scoring.propose(drivers, cards))),
-        ),
+        derives=(("proposal", _score),),
+        # An automatic proposal (every FR-4 criterion holds) goes to the
+        # confirm; any other ends in the `no_proposal` report, next in order.
+        branch_on="proposal",
+        branches=((scoring.is_automatic, "confirmation"),),
     ),
+    Step("report", "flow.bootstrap.no_proposal", name="no_proposal"),
     Step(
         "confirm",
         "flow.bootstrap.confirm.question",
@@ -240,9 +265,6 @@ FLOWS: dict[str, tuple[Step, ...]] = {
 }
 
 
-TERMINAL_STEP_TYPES = frozenset({"done", "report"})
-
-
 def _declined(value: Any) -> bool:
     return isinstance(value, dict) and value.get("confirmed") is False
 
@@ -265,9 +287,10 @@ def _branch_targets(steps: Sequence[Step], index: int) -> list[tuple[str, int | 
 def flow_problems(steps: Sequence[Step]) -> list[str]:
     """Why `steps` is not a well-formed flow; empty when it is.
 
-    Every branch names a later step of the same flow, and every step between a
-    branch and its target is unnamed, so the results kept in state stay
-    exactly those of the steps before the cursor (`parse_state_results`). The
+    Every branch names a later step of the same flow, and no step between a
+    branch and its target keeps a result (a terminal step keeps none), so the
+    results kept in state stay exactly those of the steps before the cursor
+    (`parse_state_results`). The
     generic declined report follows a terminal step, so no step advances into
     it in order.
     """
@@ -276,6 +299,8 @@ def flow_problems(steps: Sequence[Step]) -> list[str]:
     for name in sorted({n for n in names if names.count(n) > 1}):
         problems.append(f"step name {name!r} is used more than once")
     for index, step in enumerate(steps):
+        if step.branch_on and step.branch_on not in step.kept_names():
+            problems.append(f"step {index} branches on {step.branch_on!r}, which it does not keep")
         if step.on_decline and step.type != "confirm":
             problems.append(f"step {index} ({step.type}) declares on_decline")
         if step is DECLINED and (index == 0 or steps[index - 1].type not in TERMINAL_STEP_TYPES):
@@ -812,6 +837,7 @@ def on_submit(
     max_retries: int = DEFAULT_MAX_RETRIES,
     decode: TextDecoder | None = None,
     cards: Sequence[scoring.Card] = (),
+    policy: scoring.Policy = scoring.DEFAULT_POLICY,
 ) -> Outcome | Refusal:
     """Accept a result for the pending action and advance, or refuse it.
 
@@ -830,9 +856,9 @@ def on_submit(
     branch on that value (`next_step`): a `{"confirmed": false}` goes to the
     confirm's `on_decline`, or else to the flow's generic declined report.
 
-    `cards` are the pattern cards a step's `derives` score; the engine shell
-    loads them (the domain reads no files) and need pass them only when the
-    pending step has derives.
+    `cards` are the pattern cards a step's `derives` score, and `policy` the
+    FR-4 thresholds they apply; the engine shell loads both (the domain reads
+    no files) and need pass them only when the pending step has derives.
     """
     if state is None or state.ended:
         return NO_PENDING_ACTION
@@ -866,6 +892,7 @@ def on_submit(
     if current.name:
         results = {**results, current.name: value}
     for name, build in current.derives:
-        results = {**results, name: build(value, cards)}
-    target = next_step(state.flow, state.step, value)
+        results = {**results, name: build(value, cards, policy)}
+    branch_value = results[current.branch_on] if current.branch_on else value
+    target = next_step(state.flow, state.step, branch_value)
     return issue(state.flow, state.feature, target, revision, ids, lang, render, results=results)

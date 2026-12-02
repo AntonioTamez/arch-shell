@@ -28,7 +28,12 @@ EN = catalogs.load("en")
 ES = catalogs.load("es")
 
 REQUEST = "A clinic system where staff schedule appointments, register patients, and bill visits."
+# Drivers whose proposal passes every FR-4 criterion, so the flow reaches the confirm.
 DRIVERS = {
+    "domain_complexity": "medium",
+    "deployment_model": "monolith",
+    "integrations": "none",
+    "team_size": "small",
     "modules": [
         {"name": "Appointments", "capabilities": ["schedule appointments"]},
         {"name": "Patients", "capabilities": ["register patients"]},
@@ -368,10 +373,23 @@ END = Step("report", "flow.probe_report.report", name="end")
         ((CONFIRM, DECLINED, DONE), "the generic declined report (step 1) follows no terminal step"),
         ((END, END), "step name 'end' is used more than once"),
         ((Step("done", "flow.probe.done", on_decline="x"),), "step 0 (done) declares on_decline"),
+        (
+            (Step(**{**ASK.__dict__, "branch_on": "missing", "branches": ((bool, "end"),)}),
+             DONE, END),
+            "step 0 branches on 'missing', which it does not keep",
+        ),
     ],
 )
 def test_a_malformed_flow_is_reported(steps, problem):
     assert problem in workflow.flow_problems(steps)
+
+
+def test_a_branch_may_pass_a_named_terminal_step():
+    """A terminal step is never submitted, so its name keeps no result."""
+    assert END.kept_names() == ()
+    flow = (Step(**{**ASK.__dict__, "branches": ((bool, "kept"),)}), END,
+            Step(**{**ASK.__dict__, "name": "kept"}), DONE)
+    assert workflow.flow_problems(flow) == []
 
 
 def test_a_malformed_built_in_flow_fails_at_import(monkeypatch):
