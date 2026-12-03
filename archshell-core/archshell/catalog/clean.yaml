@@ -20,5 +20,5 @@ discriminators:
 weights:
   domain_complexity:
     low: "-0.3"
-    medium: "0.2"
+    medium: "0.4"
     high: "0.4"

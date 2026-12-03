@@ -23,14 +23,22 @@ from archshell.domain.scoring import Card, Policy
 SCHEMAS = Path(archshell.__file__).resolve().parent / "schemas"
 CARDS = pattern_cards.load()
 
-# Drivers whose shipped-catalog proposal passes every criterion.
+# Drivers whose shipped-catalog proposal (Clean + Screaming) passes every
+# criterion.
 CONFIDENT = {
     "domain_complexity": "medium",
     "audit_needs": "basic",
-    "deployment_model": "monolith",
-    "integrations": "none",
-    "team_size": "small",
     "modules": [{"name": "Billing", "capabilities": []}],
+}
+# Screaming leads with every criterion holding but one: `team_size` is unknown
+# and critical (`solo` or `small` would put Layered first, `large` Frontend).
+CRITICAL_TEAM_SIZE = {
+    "audit_needs": "none",
+    "deployment_model": "monolith",
+    "domain_complexity": "low",
+    "integrations": "none",
+    "read_write_asymmetry": "balanced",
+    "scale": "small",
 }
 
 # A two-driver enum for the synthetic catalogs.
@@ -176,13 +184,13 @@ def test_policy_thresholds_change_the_verdict():
 # --- the shipped catalog ------------------------------------------------------------
 
 
-def test_confident_drivers_propose_modular_monolith_with_screaming():
+def test_confident_drivers_propose_clean_with_screaming():
     proposal = propose(CONFIDENT)
-    assert proposal.cards == ("modular-monolith", "screaming")
-    assert proposal.title == "Modular Monolith + Screaming"
-    assert proposal.patterns == ("modular-monolith", "screaming")
+    assert proposal.cards == ("clean", "screaming")
+    assert proposal.title == "Clean + Screaming"
+    assert proposal.patterns == ("clean", "screaming")
     assert proposal.failed == ()
-    # `read_write_asymmetry` and `scale` are unknown, but neither is critical.
+    # Five drivers are unknown, but none is critical: Clean wins every tie at 1.
     assert scoring.critical_drivers(CONFIDENT, CARDS, charter.DRIVERS) == ()
 
 
@@ -192,9 +200,9 @@ def test_no_established_driver_gives_no_confident_proposal():
 
 
 def test_a_critical_unknown_on_the_shipped_catalog():
-    drivers = {**CONFIDENT, "deployment_model": "unknown"}
+    drivers = CRITICAL_TEAM_SIZE
     assert propose(drivers).failed == ("critical_unknown",)
-    assert scoring.critical_drivers(drivers, CARDS, charter.DRIVERS) == ("deployment_model",)
+    assert scoring.critical_drivers(drivers, CARDS, charter.DRIVERS) == ("team_size",)
 
 
 def test_the_ranking_is_pinned_for_every_os():
@@ -202,10 +210,10 @@ def test_the_ranking_is_pinned_for_every_os():
     Linux, and macOS (CI runs this on all three)."""
     ranked = [(card.id, value) for value, card in scoring.rank(CONFIDENT, CARDS)][:5]
     assert ranked == [
-        ("modular-monolith", Decimal("1")),
+        ("clean", Decimal("1")),
         ("screaming", Decimal("1")),
-        ("clean", Decimal("0.5")),
-        ("clean-screaming", Decimal("0.5")),
+        ("modular-monolith", Decimal("0.3") / Decimal("0.8")),
+        ("clean-screaming", Decimal("0.2") / Decimal("0.6")),
         ("vertical-slice", Decimal("0.2") / Decimal("0.6")),
     ]
 
@@ -319,8 +327,8 @@ def test_a_kept_proposal_reads_back_as_shown_without_scores():
     proposal = propose(CONFIDENT)
     kept = json.loads(json.dumps(scoring.as_result(proposal)))
     assert kept == {
-        "card": "modular-monolith", "cards": ["modular-monolith", "screaming"],
-        "title": "Modular Monolith + Screaming", "patterns": ["modular-monolith", "screaming"],
+        "card": "clean", "cards": ["clean", "screaming"],
+        "title": "Clean + Screaming", "patterns": ["clean", "screaming"],
         "failed": [],
     }
     back = scoring.from_result(kept)

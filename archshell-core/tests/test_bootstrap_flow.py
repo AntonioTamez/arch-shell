@@ -41,16 +41,14 @@ SPANISH_REQUEST = (
     "Un sistema de clínica donde el personal agenda citas, registra pacientes"
     " y factura las visitas."
 )
-# Drivers whose proposal (Modular Monolith + Screaming) passes every FR-4
-# criterion; `scale` and `read_write_asymmetry` stay unknown, and neither is
-# critical (no value of either changes the top card).
+# A clear Clean + Screaming request: the proposal passes every FR-4 criterion
+# (Clean and Screaming combine at 1; Modular Monolith, left out, scores 0.375).
+# Every other driver stays unknown, and none is critical: Clean wins every tie
+# at 1 by card id, so no value of an unknown driver changes the top card.
 THREE_MODULES = {
     "domain_complexity": "medium",
     "audit_needs": "basic",
-    "deployment_model": "monolith",
-    "integrations": "none",
     "scale": "unknown",
-    "team_size": "small",
     "modules": [
         {"name": "Appointments", "capabilities": ["schedule appointments", "cancel appointments"]},
         {"name": "Patients", "capabilities": ["register patients"]},
@@ -59,8 +57,20 @@ THREE_MODULES = {
 }
 # Every driver unknown: no card scores, so there is no confident proposal.
 ONE_MODULE = {"modules": [{"name": "Links", "capabilities": ["shorten a URL"]}]}
-PROPOSED = "Modular Monolith + Screaming"
-PATTERNS = ["modular-monolith", "screaming"]
+# Every FR-4 criterion holds but one: Screaming leads, and the unknown
+# `team_size` is critical (`solo` or `small` would put Layered first,
+# `large` Frontend).
+CRITICAL_TEAM_SIZE = {
+    "audit_needs": "none",
+    "deployment_model": "monolith",
+    "domain_complexity": "low",
+    "integrations": "none",
+    "read_write_asymmetry": "balanced",
+    "scale": "small",
+    **ONE_MODULE,
+}
+PROPOSED = "Clean + Screaming"
+PATTERNS = ["clean", "screaming"]
 NO_PROPOSAL_TYPES = ["ask", "llm_task", "report"]
 
 FLOW_TYPES = ["ask", "llm_task", "confirm", "done"]
@@ -124,12 +134,12 @@ def test_clear_clean_screaming_request_writes_the_charter(tmp_path):
         "decision": "automatic",
         "drivers": {
             "audit_needs": "basic",
-            "deployment_model": "monolith",
+            "deployment_model": "unknown",
             "domain_complexity": "medium",
-            "integrations": "none",
+            "integrations": "unknown",
             "read_write_asymmetry": "unknown",
             "scale": "unknown",
-            "team_size": "small",
+            "team_size": "unknown",
         },
         "modules": THREE_MODULES["modules"],
         "patterns": PATTERNS,
@@ -189,9 +199,7 @@ def test_no_confident_proposal_skips_the_confirm_and_writes_nothing(tmp_path):
         (ONE_MODULE, ["score", "margin", "critical_unknown"]),
         # Clean, DDD, and Onion combine at 1; Screaming, left out, also scores 1.
         ({**ONE_MODULE, "domain_complexity": "high", "audit_needs": "none"}, ["margin"]),
-        # Screaming leads, but `deployment_model: monolith` would put Modular
-        # Monolith first: the unknown driver is critical.
-        ({**THREE_MODULES, "deployment_model": "unknown"}, ["critical_unknown"]),
+        (CRITICAL_TEAM_SIZE, ["critical_unknown"]),
     ],
 )
 def test_each_failed_criterion_ends_in_the_no_proposal_report(
@@ -228,8 +236,8 @@ def test_config_thresholds_override_the_defaults(tmp_path, monkeypatch):
     engine = InProcess(tmp_path, monkeypatch)
     config = engine.root / ".archshell" / "config.yaml"
     config.parent.mkdir()
-    # THREE_MODULES has a margin of 0.5 (1 against Clean's 0.5).
-    config.write_bytes(b'schema: "archshell/config/v1"\nproposal_min_margin: "0.6"\n')
+    # THREE_MODULES has a margin of 0.625 (1 against Modular Monolith's 0.375).
+    config.write_bytes(b'schema: "archshell/config/v1"\nproposal_min_margin: "0.7"\n')
     report = engine.to_drivers_reply(THREE_MODULES)
     assert report["summary"] == EN["flow.bootstrap.no_proposal"]
     state = json.loads((engine.root / ".archshell/state/bootstrap.yaml").read_bytes())
@@ -469,7 +477,7 @@ def test_results_are_kept_in_state_for_later_steps(tmp_path, monkeypatch):
         "request": {"answer": REQUEST},
         "drivers": THREE_MODULES,
         "proposal": {
-            "card": "modular-monolith", "cards": ["modular-monolith", "screaming"],
+            "card": "clean", "cards": ["clean", "screaming"],
             "title": PROPOSED, "patterns": PATTERNS, "failed": [],
         },
     }
