@@ -47,7 +47,9 @@ takes no part.
    match, divided by the sum of each weighted driver's largest positive
    weight, clamped to 0..1. An `unknown` (or absent) driver adds 0; a card
    with no positive weight scores 0. For example, Clean (`domain_complexity`
-   low -0.3, medium 0.2, high 0.4) scores 0.5 for `medium` and 1 for `high`.
+   low -0.3, medium 0.4, high 0.4) scores 1 for `medium` and `high`, and
+   the single `clean-screaming` card (`domain_complexity` medium 0.2, `team_size` small 0.1,
+   largest positives 0.4 + 0.2) scores 0.5 for `medium` and `small`.
 2. **Rank.** By score, highest first; a tie goes to the smaller card id in
    codepoint order.
 3. **Combine.** Start from the top card; walk the rest in rank order and add
