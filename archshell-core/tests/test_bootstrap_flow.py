@@ -7,7 +7,9 @@ subprocess through `tests/pinned_engine.py`, the real CLI with fixed version
 pins, so the written files are byte-checked against the `bootstrap/...`
 entries of `golden/manifest.sha256` on every OS.
 
-One test per I/O matrix row, then the state, journal, and refusal details.
+One test per I/O matrix row (stories 2.4 and 2.5: a clear request, answers
+that settle it, no separating driver, the question budget, an answer outside
+the options, Spanish), then the state, journal, and refusal details.
 """
 
 from __future__ import annotations
@@ -21,8 +23,8 @@ from pathlib import Path
 import pytest
 from conftest import ScriptedHost, tree
 
-from archshell.adapters import catalogs, extensions, journal, yaml_read
-from archshell.domain import layout, scoring, workflow
+from archshell.adapters import catalogs, extensions, journal, pattern_cards, yaml_read
+from archshell.domain import charter, layout, scoring, workflow
 from archshell.engine import cli
 
 PINNED_ENGINE = [sys.executable, str(Path(__file__).parent / "pinned_engine.py")]
@@ -69,9 +71,16 @@ CRITICAL_TEAM_SIZE = {
     "scale": "small",
     **ONE_MODULE,
 }
+# Every FR-4 criterion holds but the margin: Clean, DDD, and Onion combine at
+# 1, and Screaming, left out, also scores 1. Only `domain_complexity` and
+# `audit_needs` are known, and no unknown driver can put Screaming before
+# Clean, so no question separates them.
+MARGIN_ONLY = {**ONE_MODULE, "domain_complexity": "high", "audit_needs": "none"}
 PROPOSED = "Clean + Screaming"
 PATTERNS = ["clean", "screaming"]
-NO_PROPOSAL_TYPES = ["ask", "llm_task", "report"]
+# Two answered questions, then the confirm of an automatic proposal.
+SETTLED_TYPES = ["ask", "llm_task", "ask", "ask", "confirm", "done"]
+CARDS = pattern_cards.load()
 
 FLOW_TYPES = ["ask", "llm_task", "confirm", "done"]
 BASE = ".archshell/charter/base.yaml"
@@ -175,53 +184,203 @@ def test_clear_request_bytes_match_committed_sha256(tmp_path):
     assert actual == expected, f"bootstrap bytes differ; actual manifest lines:\n{actual}"
 
 
-def test_no_confident_proposal_skips_the_confirm_and_writes_nothing(tmp_path):
+def question_text(cat, number: int, driver: str) -> str:
+    return cat["flow.bootstrap.questions.question"].format(
+        number=number, limit=workflow.MAX_QUESTIONS,
+        question=cat[workflow.driver_question_key(driver)],
+    )
+
+
+def question_options(cat, driver: str) -> list[str]:
+    values = [v for v in charter.DRIVERS[driver] if v != charter.UNKNOWN]
+    return [cat[workflow.driver_value_key(driver, v)] for v in values] + [
+        cat["flow.bootstrap.questions.not_sure"]
+    ]
+
+
+def label(driver: str, value: str, cat=EN) -> str:
+    return cat[workflow.driver_value_key(driver, value)]
+
+
+def test_answers_that_settle_it_reach_the_confirm_and_write_automatic(tmp_path):
     host = new_host(
-        tmp_path, answers=["A single-purpose URL shortener."],
+        tmp_path, answers=[
+            "A single-purpose URL shortener.",
+            label("team_size", "small"), label("domain_complexity", "medium"),
+        ],
         agent_replies=[json.dumps(ONE_MODULE)],
     )
     flow = host.run_flow("bootstrap", records=False)
-    assert [a["type"] for a in flow] == NO_PROPOSAL_TYPES
-    assert flow[-1]["summary"] == EN["flow.bootstrap.no_proposal"]
-    state = json.loads((host.root / ".archshell/state/bootstrap.yaml").read_bytes())
-    assert state["step"] == workflow.step_index("bootstrap", "no_proposal")
-    assert state["results"]["proposal"]["failed"] == ["score", "margin", "critical_unknown"]
-    nothing_charter_written(host)
-    assert not (host.root / ".archshell" / "config.yaml").exists()
-    # Terminal: nothing is pending.
-    code, reply = host.submit(host.submission(flow[-2], {"text": json.dumps(ONE_MODULE)}))
-    assert_refused(code, reply, "no_pending_action")
+    assert [a["type"] for a in flow] == SETTLED_TYPES
+    first, second = flow[2], flow[3]
+    assert first["question"] == question_text(EN, 1, "team_size")
+    assert first["header"] == EN["flow.bootstrap.questions.header"]
+    assert first["options"] == question_options(EN, "team_size")
+    assert second["question"] == question_text(EN, 2, "domain_complexity")
+    assert flow[4]["question"] == EN["flow.bootstrap.confirm.question"].format(
+        patterns=PROPOSED, modules="Links"
+    )
+    base = read_yaml(host, BASE)
+    assert base["decision"] == "automatic"
+    assert base["patterns"] == PATTERNS
+    # Each answer set its driver; the rest stay unknown.
+    assert base["drivers"] == {
+        **{name: "unknown" for name in charter.DRIVERS},
+        "team_size": "small", "domain_complexity": "medium",
+    }
+
+
+def test_no_separating_driver_offers_the_top_two_at_once(tmp_path):
+    host = new_host(
+        tmp_path, answers=["A rules engine.", "Screaming + Clean + DDD"],
+        agent_replies=[json.dumps(MARGIN_ONLY)],
+    )
+    flow = host.run_flow("bootstrap", records=False)
+    assert [a["type"] for a in flow] == ["ask", "llm_task", "ask", "done"]
+    choice = flow[2]
+    assert choice["header"] == EN["flow.bootstrap.choice.header"]
+    assert choice["options"] == ["Clean + DDD + Onion", "Screaming + Clean + DDD"]
+    assert choice["question"] == EN["flow.bootstrap.choice.question"].format(
+        first="Clean + DDD + Onion",
+        first_favors=label("domain_complexity", "high"),
+        first_against=EN["flow.bootstrap.choice.none"],
+        second="Screaming + Clean + DDD",
+        second_favors=label("domain_complexity", "high"),
+        second_against=EN["flow.bootstrap.choice.none"],
+    )
+    assert flow[3]["summary"] == EN["flow.bootstrap.done"].format(patterns="Screaming + Clean + DDD")
+    base = read_yaml(host, BASE)
+    assert (base["decision"], base["patterns"]) == ("human", ["clean", "ddd", "screaming"])
+    assert read_yaml(host, ARCHITECTURE)["patterns"] == ["clean", "ddd", "screaming"]
+
+
+def test_budget_exhausted_writes_the_chosen_candidate_as_human(tmp_path):
+    answers = [
+        label("team_size", "solo"), EN["flow.bootstrap.questions.not_sure"],
+        label("scale", "large"), label("integrations", "none"),
+        label("read_write_asymmetry", "balanced"),
+    ]
+    host = new_host(
+        tmp_path, answers=["A single-purpose URL shortener.", *answers, "Clean"],
+        agent_replies=[json.dumps(ONE_MODULE)],
+    )
+    flow = host.run_flow("bootstrap", records=False)
+    questions = flow[2:7]
+    assert [a["type"] for a in flow] == ["ask", "llm_task"] + ["ask"] * 6 + ["done"]
+    asked = ["team_size", "domain_complexity", "scale", "integrations", "read_write_asymmetry"]
+    assert [q["question"] for q in questions] == [
+        question_text(EN, n, driver) for n, driver in enumerate(asked, 1)
+    ]
+    assert flow[7]["options"] == ["Pipes and Filters", "Clean"]
+    base = read_yaml(host, BASE)
+    assert (base["decision"], base["patterns"]) == ("human", ["clean"])
+    # "Not sure" left domain_complexity unknown; every other answer was recorded.
+    assert base["drivers"] == {
+        "audit_needs": "unknown", "deployment_model": "unknown",
+        "domain_complexity": "unknown", "integrations": "none",
+        "read_write_asymmetry": "balanced", "scale": "large", "team_size": "solo",
+    }
+
+
+def test_every_question_is_about_a_separating_driver(tmp_path, monkeypatch):
+    """Replays the budget run: before each question, the driver asked is the
+    one `separating_driver` picks among those not asked yet."""
+    engine = InProcess(tmp_path, monkeypatch)
+    action = engine.to_drivers_reply(ONE_MODULE)
+    drivers = dict(ONE_MODULE)
+    asked: list[str] = []
+    values = ["solo", "unknown", "large", "none", "balanced"]
+    while action["type"] == "ask" and action["header"] == EN["flow.bootstrap.questions.header"]:
+        enums = {k: v for k, v in charter.DRIVERS.items() if k not in asked}
+        driver = scoring.separating_driver(drivers, CARDS, enums)
+        assert driver is not None
+        assert action["question"] == question_text(EN, len(asked) + 1, driver)
+        value = values[len(asked)]
+        if value != charter.UNKNOWN:
+            drivers[driver] = value
+        asked.append(driver)
+        answer = label(driver, value) if value != "unknown" else EN["flow.bootstrap.questions.not_sure"]
+        action = engine.advance(action, {"answer": answer})
+    assert len(asked) == workflow.MAX_QUESTIONS
+    assert action["header"] == EN["flow.bootstrap.choice.header"]
+    nothing_charter_written(engine)
 
 
 @pytest.mark.parametrize(
-    ("drivers", "failed"),
+    ("drivers", "failed", "header"),
     [
-        (ONE_MODULE, ["score", "margin", "critical_unknown"]),
+        (ONE_MODULE, ["score", "margin", "critical_unknown"], "flow.bootstrap.questions.header"),
         # Clean, DDD, and Onion combine at 1; Screaming, left out, also scores 1.
-        ({**ONE_MODULE, "domain_complexity": "high", "audit_needs": "none"}, ["margin"]),
-        (CRITICAL_TEAM_SIZE, ["critical_unknown"]),
+        (MARGIN_ONLY, ["margin"], "flow.bootstrap.choice.header"),
+        (CRITICAL_TEAM_SIZE, ["critical_unknown"], "flow.bootstrap.questions.header"),
     ],
 )
-def test_each_failed_criterion_ends_in_the_no_proposal_report(
-    tmp_path, monkeypatch, drivers, failed
+def test_each_failed_criterion_asks_or_offers_the_choice_and_writes_nothing(
+    tmp_path, monkeypatch, drivers, failed, header
 ):
     engine = InProcess(tmp_path, monkeypatch)
-    report = engine.to_drivers_reply(drivers)
-    assert report["type"] == "report"
-    assert report["summary"] == EN["flow.bootstrap.no_proposal"]
+    action = engine.to_drivers_reply(drivers)
+    assert (action["type"], action["header"]) == ("ask", EN[header])
     state = json.loads((engine.root / ".archshell/state/bootstrap.yaml").read_bytes())
     assert state["results"]["proposal"]["failed"] == failed
-    assert not (engine.root / ".archshell" / "charter").exists()
-    assert not (engine.root / ARCHITECTURE).exists()
+    nothing_charter_written(engine)
+    assert not (engine.root / ".archshell" / "config.yaml").exists()
 
 
-def test_spanish_no_proposal_report_is_in_es(tmp_path):
-    host = new_host(
-        tmp_path, "es", answers=[SPANISH_REQUEST], agent_replies=[json.dumps(ONE_MODULE)]
-    )
-    flow = host.run_flow("bootstrap", records=False)
-    assert flow[-1]["summary"] == ES["flow.bootstrap.no_proposal"]
-    nothing_charter_written(host)
+def test_an_answer_outside_the_options_is_refused_without_a_retry(tmp_path, monkeypatch):
+    engine = InProcess(tmp_path, monkeypatch)
+    question = engine.to_drivers_reply(ONE_MODULE)
+    path = engine.root / ".archshell/state/bootstrap.yaml"
+    before = path.read_bytes()
+    # Typed text, and a label of the other language, are not offered options.
+    for answer in ("about five people", label("team_size", "small", ES)):
+        code, reply = engine.submit(question, {"answer": answer})
+        assert_refused(code, reply, "invalid_output")
+        assert reply["message"] == EN["error.answer_not_an_option"]
+        assert reply["details"] == {
+            "error_count": 1,
+            "errors": [{"path": "$.answer", "message": "must be one of the offered options"}],
+        }
+        assert path.read_bytes() == before  # no retry, no attempt counted
+    code, again = engine.call("next", "--feature", "bootstrap")
+    assert again == question
+    choice = engine.advance(question, {"answer": EN["flow.bootstrap.questions.not_sure"]})
+    assert choice["header"] == EN["flow.bootstrap.choice.header"]
+    code, reply = engine.submit(choice, {"answer": "Hexagonal"})
+    assert_refused(code, reply, "invalid_output")
+    assert reply["message"] == EN["error.answer_not_an_option"]
+    nothing_charter_written(engine)
+
+
+def test_spanish_questions_and_choice_are_in_es_and_write_the_en_bytes(tmp_path):
+    def run(lang: str, cat) -> ScriptedHost:
+        host = new_host(
+            tmp_path, lang, name=lang,
+            answers=[SPANISH_REQUEST, label("team_size", "small", cat),
+                     label("domain_complexity", "medium", cat)],
+            agent_replies=[json.dumps(ONE_MODULE)],
+        )
+        flow = host.run_flow("bootstrap", records=False)
+        assert [a["type"] for a in flow] == SETTLED_TYPES
+        assert flow[2]["question"] == question_text(cat, 1, "team_size")
+        assert flow[2]["header"] == cat["flow.bootstrap.questions.header"]
+        assert flow[2]["options"] == question_options(cat, "team_size")
+        return host
+
+    es, en = run("es", ES), run("en", EN)
+    for path in (BASE, ARCHITECTURE):
+        assert file_bytes(es, path) == file_bytes(en, path), path
+    assert read_yaml(es, BASE)["drivers"]["team_size"] == "small"
+    # The choice, too, renders in Spanish.
+    choice = new_host(
+        tmp_path, "es", name="es-choice",
+        answers=[SPANISH_REQUEST, "Screaming + Clean + DDD"],
+        agent_replies=[json.dumps(MARGIN_ONLY)],
+    ).run_flow("bootstrap", records=False)[2]
+    assert choice["header"] == ES["flow.bootstrap.choice.header"]
+    assert choice["question"].startswith(ES["flow.bootstrap.choice.question"].split("{")[0])
+    assert label("domain_complexity", "high", ES) in choice["question"]
+    assert ES["flow.bootstrap.choice.none"] in choice["question"]
 
 
 def test_non_critical_unknown_drivers_are_recorded_unknown(tmp_path):
@@ -238,8 +397,8 @@ def test_config_thresholds_override_the_defaults(tmp_path, monkeypatch):
     config.parent.mkdir()
     # THREE_MODULES has a margin of 0.625 (1 against Modular Monolith's 0.375).
     config.write_bytes(b'schema: "archshell/config/v1"\nproposal_min_margin: "0.7"\n')
-    report = engine.to_drivers_reply(THREE_MODULES)
-    assert report["summary"] == EN["flow.bootstrap.no_proposal"]
+    action = engine.to_drivers_reply(THREE_MODULES)
+    assert action["type"] == "ask"  # not the confirm: a question or the choice
     state = json.loads((engine.root / ".archshell/state/bootstrap.yaml").read_bytes())
     assert state["results"]["proposal"]["failed"] == ["margin"]
 
@@ -480,6 +639,7 @@ def test_results_are_kept_in_state_for_later_steps(tmp_path, monkeypatch):
             "card": "clean", "cards": ["clean", "screaming"],
             "title": PROPOSED, "patterns": PATTERNS, "failed": [],
         },
+        "selection": {"next": "confirmation"},
     }
 
 
@@ -522,6 +682,120 @@ def test_state_without_results_still_loads(tmp_path, monkeypatch):
         workflow.CursorState.from_dict({**data, "results": {"drivers": {}}})  # no earlier step
     with pytest.raises(workflow.StateError):
         workflow.CursorState.from_dict({**data, "results": []})
+
+
+def test_state_reloads_between_questions(tmp_path, monkeypatch):
+    engine = InProcess(tmp_path, monkeypatch)
+    first = engine.to_drivers_reply(ONE_MODULE)
+    path = engine.root / ".archshell/state/bootstrap.yaml"
+    data = json.loads(path.read_bytes())
+    assert "questions" not in data["results"]  # nothing answered yet
+    second = engine.advance(first, {"answer": label("team_size", "solo")})
+    data = json.loads(path.read_bytes())
+    assert data["step"] == workflow.step_index("bootstrap", "questions")
+    assert data["results"]["questions"] == [{"driver": "team_size", "value": "solo"}]
+    assert data["results"]["selection"] == {"next": "questions", "question": "domain_complexity"}
+    assert workflow.CursorState.from_dict(data).to_dict() == data
+    code, again = engine.call("next", "--feature", "bootstrap")
+    assert again == second
+    # A kept result no path to the cursor keeps is refused.
+    with pytest.raises(workflow.StateError):
+        workflow.CursorState.from_dict({**data, "results": {**data["results"], "choice": {}}})
+    at_drivers = {**data, "step": workflow.step_index("bootstrap", "drivers")}
+    with pytest.raises(workflow.StateError):
+        workflow.parse_state_results(data["results"], "bootstrap", at_drivers["step"])
+
+
+# --- the question budget, on synthetic cards -------------------------------------
+
+
+def synthetic_card(card_id: str, favored: int) -> scoring.Card:
+    """A card every driver's value at index `favored` weighs 1 on: two such
+    cards are separated by every unknown driver."""
+    from decimal import Decimal
+    from types import MappingProxyType
+
+    return scoring.Card(
+        card_id, card_id.title(), (card_id,),
+        weights=MappingProxyType({
+            driver: MappingProxyType({values[favored]: Decimal(1)})
+            for driver, values in charter.DRIVERS.items()
+        }),
+    )
+
+
+def test_no_more_than_five_questions_even_when_more_would_separate():
+    from archshell.adapters.output_schemas import validate
+
+    cards = (synthetic_card("clean", 0), synthetic_card("layered", 1))
+
+    def submit(outcome, result, n):
+        action = outcome.action
+        sub = workflow.Submission(
+            "bootstrap", action.action_id, action.revision,
+            getattr(action, "nonce", None), "human_ui", result,
+        )
+        return workflow.on_submit(
+            outcome.state, sub, workflow.FreshIds(f"id-{n}", f"n-{n}"), validate=validate,
+            render=catalogs.render, decode=cli.decode_json_text, cards=cards,
+        )
+
+    outcome = workflow.on_next(None, "bootstrap", workflow.FreshIds("id-0", "n-0"),
+                               render=catalogs.render)
+    outcome = submit(outcome, {"answer": REQUEST}, 1)
+    outcome = submit(outcome, {"text": json.dumps(ONE_MODULE)}, 2)
+    asked = 0
+    while outcome.action.header == EN["flow.bootstrap.questions.header"]:
+        asked += 1
+        outcome = submit(outcome, {"answer": EN["flow.bootstrap.questions.not_sure"]}, 2 + asked)
+    assert asked == workflow.MAX_QUESTIONS == 5
+    # Two drivers were never asked, and each would still separate the two.
+    kept = outcome.state.results
+    left = {k: v for k, v in charter.DRIVERS.items()
+            if k not in {a["driver"] for a in kept["questions"]}}
+    assert len(left) == 2
+    assert scoring.separating_driver(dict(ONE_MODULE), cards, left) is not None
+    assert outcome.action.header == EN["flow.bootstrap.choice.header"]
+    assert outcome.action.options == ("Clean", "Layered")
+    done = submit(outcome, {"answer": "Layered"}, 99)
+    assert done.action.type == "done"
+    assert done.effect.decision == "human"
+    assert done.effect.proposal.patterns == ("layered",)
+
+
+def test_the_choice_step_renders_within_the_ask_action_limits():
+    """The choice's options, built from the shipped cards for MARGIN_ONLY,
+    are 2-4 distinct non-blank labels, and the action round-trips."""
+    from archshell.domain.actions import action_from_message
+
+    results: dict = {"request": {"answer": REQUEST}, "drivers": MARGIN_ONLY}
+    results["proposal"] = workflow._score(results, CARDS, scoring.DEFAULT_POLICY)
+    results["selection"] = workflow._select(results, CARDS, scoring.DEFAULT_POLICY)
+    assert results["selection"]["next"] == "choice"
+    step = workflow.FLOWS["bootstrap"][workflow.step_index("bootstrap", "choice")]
+    for lang in ("en", "es"):
+        action = workflow.build_action(
+            step, "bootstrap", 3, workflow.FreshIds("id", "nonce"), lang, catalogs.render,
+            results,
+        )
+        assert 2 <= len(action.options) <= 4
+        assert len(set(action.options)) == len(action.options)
+        assert all(label.strip() for label in action.options)
+        assert 0 < len(action.header) <= 12
+        assert action_from_message(action.to_message()) == action
+
+
+def test_the_charter_records_a_human_decision():
+    from archshell.adapters import output_schemas
+
+    proposal = scoring.Proposal("clean", "Clean", ("clean",), ())
+    base = charter.base_document(REQUEST, ONE_MODULE, proposal, charter.HUMAN)
+    assert base["decision"] == "human"
+    assert output_schemas.validate(charter.CHARTER_SCHEMA, base) == []
+    assert charter.base_document(REQUEST, ONE_MODULE, proposal)["decision"] == "automatic"
+    with pytest.raises(ValueError):
+        charter.base_document(REQUEST, ONE_MODULE, proposal, "override")
+    assert output_schemas.validate(charter.CHARTER_SCHEMA, {**base, "decision": "override"})
 
 
 def test_journal_records_plan_and_backups_then_is_deleted(tmp_path, monkeypatch):

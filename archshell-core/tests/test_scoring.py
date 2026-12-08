@@ -344,3 +344,99 @@ def test_a_proposal_kept_before_verdicts_reads_back_as_its_one_card():
             "patterns": ["clean", "screaming"]}
     back = scoring.from_result(kept)
     assert (back.cards, back.failed, back.automatic) == (("clean-screaming",), (), True)
+
+
+# --- separating drivers, the top two, and their tradeoffs (story 2.5) -------------
+
+# Three drivers for the separation tables.
+SEP_ENUMS = {
+    "a": ("x", "y", "unknown"), "b": ("x", "y", "unknown"), "c": ("x", "y", "unknown"),
+}
+
+
+@pytest.mark.parametrize(
+    ("cards", "drivers", "expected"),
+    [
+        # `b`'s `y` puts B before A: the only driver that separates them.
+        ([card("a", {"a": {"x": "1"}}), card("b", {"b": {"y": "1"}})], {}, "b"),
+        # Both separate; `c` has the larger spread (A +1 / B +1 against +0.5 / +0.5).
+        ([card("a", {"b": {"x": "0.5"}, "c": {"x": "1"}}),
+          card("b", {"b": {"y": "0.5"}, "c": {"y": "1"}})], {}, "c"),
+        # Equal spreads: the smaller driver name wins.
+        ([card("a", {"b": {"x": "1"}, "c": {"x": "1"}}),
+          card("b", {"b": {"y": "1"}, "c": {"y": "1"}})], {}, "b"),
+        # A known driver is never asked about, even when it would separate them.
+        ([card("a", {"a": {"x": "1"}}), card("b", {"b": {"y": "1"}})], {"b": "x"}, None),
+        # Spread 0: every value weighs the same on both.
+        ([card("a", {"a": {"x": "1", "y": "1"}}), card("b", {"a": {"x": "1", "y": "1"}})],
+         {}, None),
+        # A spread above 0 that cannot put B before A does not separate them.
+        ([card("a", {"a": {"x": "1"}}), card("b", {"b": {"x": "1"}})], {"a": "x"}, None),
+        # No driver at all is unknown.
+        ([card("a", {"a": {"x": "1"}}), card("b", {"a": {"y": "1"}})],
+         {"a": "x", "b": "x", "c": "x"}, None),
+    ],
+)
+def test_separating_driver_table(cards, drivers, expected):
+    assert scoring.separating_driver(drivers, cards, SEP_ENUMS) == expected
+
+
+def test_separating_driver_on_the_shipped_catalog():
+    # Screaming leads; `team_size` puts Layered, the best card left out, first.
+    assert scoring.separating_driver(CRITICAL_TEAM_SIZE, CARDS, charter.DRIVERS) == "team_size"
+    # Nothing left to ask about: every driver is known.
+    known = {name: values[0] for name, values in charter.DRIVERS.items()}
+    assert scoring.separating_driver(known, CARDS, charter.DRIVERS) is None
+
+
+def test_the_top_two_skip_a_card_combined_with_the_top():
+    top = card("a", {"a": {"x": "1"}}, combines=("b",))
+    joined = card("b", {"a": {"x": "1"}}, combines=("a",))
+    left_out = card("c", {"a": {"x": "1"}, "b": {"x": "1"}})
+    first, second = scoring.top_two({"a": "x"}, [top, joined, left_out])
+    assert (first.id, second.id) == ("a", "c")
+    with pytest.raises(ValueError):
+        scoring.top_two({}, [top])
+
+
+def test_candidates_head_their_own_combination_with_signed_tradeoffs():
+    # Scores at min score 0.5: A 0.9, C 2/3, B 0.5, D 0.5. A combines with B
+    # only, and C with D only.
+    top = card("a", {"a": {"x": "1"}, "b": {"x": "-0.1"}}, combines=("b",))
+    joined = card("b", {"a": {"x": "1"}, "c": {"x": "1"}}, combines=("a",))
+    rival = card("c", {"a": {"x": "1"}, "b": {"x": "1"}, "c": {"x": "1"}}, combines=("d",))
+    partner = card("d", {"a": {"x": "1"}, "d": {"x": "1"}}, combines=("c",))
+    drivers = {"a": "x", "b": "x"}
+    policy = Policy(Decimal("0.5"), Decimal("0.15"))
+    first, second = scoring.candidates(drivers, [top, joined, rival, partner], policy)
+    assert (first.card, first.cards, first.title) == ("a", ("a", "b"), "A + B")
+    assert first.tradeoffs == (("a", "x", scoring.FAVORS), ("b", "x", scoring.AGAINST))
+    assert first.side(scoring.FAVORS) == (("a", "x"),)
+    assert first.side(scoring.AGAINST) == (("b", "x"),)
+    # The rival heads its own combination; `c` is unknown, so it is no tradeoff.
+    assert (second.card, second.cards, second.patterns) == ("c", ("c", "d"), ("c", "d"))
+    assert second.tradeoffs == (("a", "x", scoring.FAVORS), ("b", "x", scoring.FAVORS))
+
+
+def test_tradeoffs_leave_out_unknown_zero_and_unweighted_values():
+    weighed = card("w", {"a": {"x": "0", "y": "1"}, "b": {"x": "1"}, "c": {"x": "-1"}})
+    assert scoring.tradeoffs(weighed, {"a": "x", "b": "unknown", "c": "y"}) == ()
+    assert scoring.tradeoffs(weighed, {"a": "y", "c": "x"}) == (
+        ("a", "y", scoring.FAVORS), ("c", "x", scoring.AGAINST)
+    )
+
+
+@pytest.mark.parametrize(
+    "cards",
+    [
+        # The combination leaves no card out, so the second candidate is B
+        # heading the same combination: the same patterns.
+        [card("a", {"a": {"x": "1"}}, combines=("b",)), card("b", {"a": {"x": "1"}}, combines=("a",))],
+        # Two cards that differ by id but share a title.
+        [Card("a", "Same", ("a",), weights=MappingProxyType({"a": MappingProxyType({"x": Decimal(1)})})),
+         Card("b", "Same", ("b",), weights=MappingProxyType({"a": MappingProxyType({"y": Decimal(1)})}))],
+    ],
+)
+def test_candidates_alike_in_patterns_or_title_are_refused(cards):
+    with pytest.raises(ValueError, match="share their patterns or title"):
+        scoring.candidates({"a": "x"}, cards)
