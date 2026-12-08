@@ -35,9 +35,13 @@ DRIVERS: dict[str, tuple[str, ...]] = {
     "team_size": ("solo", "small", "large", UNKNOWN),
 }
 
-# The only decision this tracer records: the proposal, accepted as scored
-# (an override arrives in story 2.6).
+# How the recorded patterns were decided: the proposal, accepted as scored
+# (every FR-4 criterion held), or the developer's choice between the top two
+# candidates once the questions did not settle it (FR-5). An override
+# arrives in story 2.6.
 AUTOMATIC = "automatic"
+HUMAN = "human"
+DECISIONS = (AUTOMATIC, HUMAN)
 
 
 @dataclass(frozen=True)
@@ -47,6 +51,7 @@ class CharterWrite:
     request: str
     drivers: Mapping[str, Any]
     proposal: Proposal
+    decision: str = AUTOMATIC
 
 
 def drivers_prompt(request: str) -> str:
@@ -106,13 +111,17 @@ def _modules(drivers: Mapping[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
-def base_document(request: str, drivers: Mapping[str, Any], proposal: Proposal) -> dict[str, Any]:
-    """`charter/base.yaml`: the request, every driver (`unknown` when not
-    established), the confirmed modules with their capabilities (the epic-3
-    backlog handoff), and the confirmed patterns."""
+def base_document(
+    request: str, drivers: Mapping[str, Any], proposal: Proposal, decision: str = AUTOMATIC
+) -> dict[str, Any]:
+    """`charter/base.yaml`: the request, how the patterns were decided, every
+    driver (`unknown` when not established), the confirmed modules with their
+    capabilities (the epic-3 backlog handoff), and the confirmed patterns."""
+    if decision not in DECISIONS:
+        raise ValueError(f"unknown decision: {decision!r}")
     return {
         "schema": CHARTER_SCHEMA,
-        "decision": AUTOMATIC,
+        "decision": decision,
         "drivers": {name: drivers.get(name, UNKNOWN) for name in DRIVERS},
         "modules": _modules(drivers),
         "patterns": list(proposal.patterns),

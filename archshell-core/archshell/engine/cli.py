@@ -215,7 +215,9 @@ def write_charter(root: Path, effect: charter.CharterWrite) -> None:
 
     pack = language_pack()
     core_version, pack_versions = versions.pins(pack)
-    base = charter.base_document(effect.request, effect.drivers, effect.proposal)
+    base = charter.base_document(
+        effect.request, effect.drivers, effect.proposal, effect.decision
+    )
     architecture = charter.architecture_document(base, pack.language, core_version, pack_versions)
     planned = []
     for path, document, schema in (

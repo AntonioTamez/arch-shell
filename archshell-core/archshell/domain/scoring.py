@@ -234,6 +234,138 @@ def critical_drivers(
     return tuple(critical)
 
 
+def top_two(
+    drivers: Mapping[str, Any],
+    cards: Sequence[Card],
+    policy: Policy = DEFAULT_POLICY,
+    scorer: Scorer = score,
+) -> tuple[Card, Card]:
+    """The two cards a proposal that fails FR-4 hesitates between: the top
+    card, and the best card left out of its combination (the card the FR-4
+    margin is measured against; the second card in rank order when the
+    combination leaves none out)."""
+    ranked = rank(drivers, cards, scorer)
+    if len(ranked) < 2:
+        raise ValueError("fewer than two pattern cards to choose between")
+    combo = combination(ranked, policy.min_score)
+    chosen = {card.id for card in combo.chosen}
+    second = next((card for _, card in ranked if card.id not in chosen), ranked[1][1])
+    return ranked[0][1], second
+
+
+def _ahead(first: Card, second: Card, drivers: Mapping[str, Any], scorer: Scorer) -> bool:
+    """True when `first` ranks before `second` for `drivers` (`rank` order)."""
+    a, b = scorer(first, drivers), scorer(second, drivers)
+    return a > b or (a == b and first.id < second.id)
+
+
+def separating_driver(
+    drivers: Mapping[str, Any],
+    cards: Sequence[Card],
+    enums: Mapping[str, Sequence[str]],
+    scorer: Scorer = score,
+    policy: Policy = DEFAULT_POLICY,
+) -> str | None:
+    """The `unknown` (or absent) driver of `enums` that best separates the
+    two cards of `top_two`, or None when no driver separates them.
+
+    Each such driver is re-scored with every value of its enum other than
+    `unknown`; its spread is the largest minus the smallest `score(A) -
+    score(B)` over those values. A driver separates the two only when its
+    spread is above 0 and some value puts B before A (its resolution can
+    change their order). The largest spread wins; a tie goes to the smaller
+    driver name."""
+    first, second = top_two(drivers, cards, policy, scorer)
+    best: tuple[Decimal, str] | None = None
+    for driver in sorted(enums):
+        if _value(drivers, driver) != UNKNOWN:
+            continue
+        diffs = []
+        flips = False
+        for value in enums[driver]:
+            if value == UNKNOWN:
+                continue
+            resolved = {**drivers, driver: value}
+            diffs.append(
+                _CONTEXT.subtract(scorer(first, resolved), scorer(second, resolved))
+            )
+            flips = flips or _ahead(second, first, resolved, scorer)
+        if not diffs or not flips:
+            continue
+        spread = _CONTEXT.subtract(max(diffs), min(diffs))
+        if spread > ZERO and (best is None or spread > best[0]):
+            best = (spread, driver)
+    return None if best is None else best[1]
+
+
+# A tradeoff's sign: the known driver's value adds weight to the card, or takes it away.
+FAVORS = 1
+AGAINST = -1
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """One side of the human choice (FR-5): a card at the head of the greedy
+    combination built over the ranking, and the tradeoffs of that card, each
+    `(driver, value, sign)` for a known driver whose value weighs on it, by
+    driver name."""
+
+    card: str
+    title: str
+    patterns: tuple[str, ...]
+    cards: tuple[str, ...]
+    tradeoffs: tuple[tuple[str, str, int], ...]
+
+    def side(self, sign: int) -> tuple[tuple[str, str], ...]:
+        """The `(driver, value)` tradeoffs of one sign (`FAVORS`, `AGAINST`)."""
+        return tuple((driver, value) for driver, value, s in self.tradeoffs if s == sign)
+
+
+def tradeoffs(card: Card, drivers: Mapping[str, Any]) -> tuple[tuple[str, str, int], ...]:
+    """`(driver, value, sign)` for each known driver whose value adds weight to
+    the card (`FAVORS`) or takes weight away (`AGAINST`), by driver name. A
+    zero weight, an unweighted value, and an `unknown` driver are left out."""
+    found = []
+    for driver in sorted(card.weights):
+        value = _value(drivers, driver)
+        weight = card.weights[driver].get(value) if value != UNKNOWN else None
+        if weight is None or weight == ZERO:
+            continue
+        found.append((driver, value, FAVORS if weight > ZERO else AGAINST))
+    return tuple(found)
+
+
+def candidates(
+    drivers: Mapping[str, Any],
+    cards: Sequence[Card],
+    policy: Policy = DEFAULT_POLICY,
+    scorer: Scorer = score,
+) -> tuple[Candidate, Candidate]:
+    """The two candidates of the human choice: each card of `top_two` with
+    the combination the greedy rule builds with that card at the head."""
+    ranked = rank(drivers, cards, scorer)
+    found = []
+    for head in top_two(drivers, cards, policy, scorer):
+        reordered = [pair for pair in ranked if pair[1] is head]
+        reordered += [pair for pair in ranked if pair[1] is not head]
+        chosen = combination(reordered, policy.min_score).chosen
+        found.append(Candidate(
+            card=head.id,
+            title=" + ".join(card.title for card in chosen),
+            patterns=tuple(sorted({p for card in chosen for p in card.patterns})),
+            cards=tuple(card.id for card in chosen),
+            tradeoffs=tradeoffs(head, drivers),
+        ))
+    first, second = found
+    # The developer picks a candidate by its title, and the pick is written
+    # by its patterns: two candidates alike in either cannot be told apart.
+    if first.patterns == second.patterns or first.title == second.title:
+        raise ValueError(
+            f"candidates {first.card!r} and {second.card!r} share their patterns or title"
+        )
+    return first, second
+
+
 def propose(
     drivers: Mapping[str, Any],
     cards: Sequence[Card],

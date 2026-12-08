@@ -101,7 +101,9 @@ class Step:
     # steps after it; branches (`branches`, `on_decline`) go to a step by name.
     name: str = ""
     # The catalog args of the step's main text (question, instruction, or
-    # summary), built from the earlier results.
+    # summary), built from the earlier results. An arg that is a `Message` is
+    # rendered in the same language; a tuple of messages, each rendered and
+    # joined with `, `.
     args: Callable[[Results], Mapping[str, Any]] | None = None
     # `llm_task` only: the prompt built from the earlier results, instead of `text`.
     prompt: Callable[[Results], str] | None = None
@@ -127,12 +129,22 @@ class Step:
     # earlier results) to execute before the new state is written.
     effect: Callable[[Results], Any] | None = None
     # Further results kept when this step's result is accepted, each built
-    # from that (parsed) result, the pattern cards, and the proposal policy
-    # the engine shell loaded (`on_submit(cards=..., policy=...)`): (name,
-    # builder) pairs.
+    # from the results kept so far (this step's own included, and the derives
+    # listed before it), the pattern cards, and the proposal policy the engine
+    # shell loaded (`on_submit(cards=..., policy=...)`): (name, builder) pairs.
+    # A later step may derive a name an earlier step derived; the newer value
+    # replaces it.
     derives: tuple[
-        tuple[str, Callable[[Any, Sequence[scoring.Card], scoring.Policy], Any]], ...
+        tuple[str, Callable[[Results, Sequence[scoring.Card], scoring.Policy], Any]], ...
     ] = ()
+    # `ask` only: the options built from the earlier results, as (label
+    # message, kept value) pairs; they replace `options`. The answer must be
+    # one of the labels as issued, else it is refused with `invalid_output`,
+    # and the step keeps the label's value instead of the `{"answer"}` object.
+    choices: Callable[[Results], Sequence[tuple[Message, Any]]] | None = None
+    # A repeating step may name itself as a branch target: its kept result
+    # is the list of its values, one more per pass, oldest first.
+    repeats: bool = False
 
     def prompt_text(self, results: Results) -> str:
         """An `llm_task`'s prompt: built from the results, else `text` itself."""
@@ -162,9 +174,39 @@ def _request(results: Results) -> str:
     return results["request"]["answer"]
 
 
+# At most this many discriminating questions per selection (FR-3).
+MAX_QUESTIONS = 5
+
+
+def driver_question_key(driver: str) -> str:
+    """The catalog key of the question about `driver` (`charter.DRIVERS`)."""
+    return f"flow.bootstrap.driver.{driver}.question"
+
+
+def driver_value_key(driver: str, value: str) -> str:
+    """The catalog key of the label of one of `driver`'s values (not `unknown`)."""
+    return f"flow.bootstrap.driver.{driver}.{value}"
+
+
+def _answers(results: Results) -> Sequence[Mapping[str, str]]:
+    """The answered questions, oldest first: none before the first one."""
+    return results.get("questions", ())
+
+
+def _drivers(results: Results) -> dict[str, Any]:
+    """The accepted drivers with each answered question applied: an answer
+    sets its driver, and "not sure" leaves it `unknown`."""
+    drivers = dict(results["drivers"])
+    for answer in _answers(results):
+        if answer["value"] != charter.UNKNOWN:
+            drivers[answer["driver"]] = answer["value"]
+    return drivers
+
+
 def _proposal(results: Results) -> scoring.Proposal:
-    """The proposal scored when the drivers were accepted, as kept in state:
-    the confirm shows it and the write records it, never a re-scoring (FR-7)."""
+    """The proposal scored when the drivers (or the latest answer) were
+    accepted, as kept in state: the confirm shows it and the write records
+    it, never a re-scoring (FR-7)."""
     return scoring.from_result(results["proposal"])
 
 
@@ -176,18 +218,120 @@ def _proposal_args(results: Results) -> dict[str, str]:
 
 
 def _charter_write(results: Results) -> charter.CharterWrite:
-    return charter.CharterWrite(_request(results), results["drivers"], _proposal(results))
+    return charter.CharterWrite(_request(results), _drivers(results), _proposal(results))
 
 
-def _score(drivers: Any, cards: Sequence[scoring.Card], policy: scoring.Policy) -> Any:
-    """The proposal for the accepted drivers and its FR-4 verdict, as kept."""
-    return scoring.as_result(scoring.propose(drivers, cards, charter.DRIVERS, policy))
+def _chosen_write(results: Results) -> charter.CharterWrite:
+    """The write of the candidate the developer chose (FR-5): `decision: human`."""
+    chosen = results["choice"]
+    proposal = scoring.Proposal(
+        chosen["card"], chosen["title"], tuple(chosen["patterns"]), (), tuple(chosen["cards"])
+    )
+    return charter.CharterWrite(_request(results), _drivers(results), proposal, charter.HUMAN)
 
 
-# The selection flow: the developer's request, its drivers, the scored
-# proposal, and on confirmation the written charter. A proposal that fails an
-# FR-4 criterion skips the confirm and ends in the `no_proposal` report, which
-# writes nothing (story 2.5 replaces it with questions and the top-two choice).
+def _score(results: Results, cards: Sequence[scoring.Card], policy: scoring.Policy) -> Any:
+    """The proposal for the drivers as answered so far and its FR-4 verdict, as kept."""
+    return scoring.as_result(scoring.propose(_drivers(results), cards, charter.DRIVERS, policy))
+
+
+def _candidate(candidate: scoring.Candidate) -> dict[str, Any]:
+    """A candidate of the human choice as kept in state (JSON data)."""
+    return {
+        "card": candidate.card,
+        "cards": list(candidate.cards),
+        "title": candidate.title,
+        "patterns": list(candidate.patterns),
+        "favors": [list(pair) for pair in candidate.side(scoring.FAVORS)],
+        "against": [list(pair) for pair in candidate.side(scoring.AGAINST)],
+    }
+
+
+def _select(results: Results, cards: Sequence[scoring.Card], policy: scoring.Policy) -> Any:
+    """What follows the latest scoring, as kept: the confirm when the
+    proposal is automatic; else, while fewer than `MAX_QUESTIONS` were asked,
+    a question about the driver that best separates the top two (never one
+    asked before); else the developer's choice between the top two."""
+    if scoring.is_automatic(results["proposal"]):
+        return {"next": "confirmation"}
+    answers = _answers(results)
+    drivers = _drivers(results)
+    if len(answers) < MAX_QUESTIONS:
+        asked = {answer["driver"] for answer in answers}
+        enums = {name: values for name, values in charter.DRIVERS.items() if name not in asked}
+        driver = scoring.separating_driver(drivers, cards, enums, policy=policy)
+        if driver is not None:
+            return {"next": "questions", "question": driver}
+    pair = scoring.candidates(drivers, cards, policy)
+    return {"next": "choice", "candidates": [_candidate(c) for c in pair]}
+
+
+def _goes_to(name: str) -> Callable[[Any], bool]:
+    return lambda selection: isinstance(selection, Mapping) and selection.get("next") == name
+
+
+# Every scoring step branches on its `selection` to the step it names.
+_SELECTION_BRANCHES = tuple(
+    (_goes_to(name), name) for name in ("confirmation", "choice", "questions")
+)
+_SCORING = (("proposal", _score), ("selection", _select))
+
+
+def _question_args(results: Results) -> dict[str, Any]:
+    return {
+        "number": len(_answers(results)) + 1,
+        "limit": MAX_QUESTIONS,
+        "question": Message(driver_question_key(results["selection"]["question"])),
+    }
+
+
+def _question_choices(results: Results) -> list[tuple[Message, Any]]:
+    """Each value of the asked driver, then "not sure" (it stays `unknown`)."""
+    driver = results["selection"]["question"]
+    choices = [
+        (Message(driver_value_key(driver, value)), {"driver": driver, "value": value})
+        for value in charter.DRIVERS[driver]
+        if value != charter.UNKNOWN
+    ]
+    choices.append(
+        (Message("flow.bootstrap.questions.not_sure"), {"driver": driver, "value": charter.UNKNOWN})
+    )
+    return choices
+
+
+def _tradeoff_list(pairs: Sequence[Sequence[str]]) -> Any:
+    """The labels of a candidate's tradeoffs, or the catalog's "none"."""
+    labels = tuple(Message(driver_value_key(driver, value)) for driver, value in pairs)
+    return labels or Message("flow.bootstrap.choice.none")
+
+
+def _choice_args(results: Results) -> dict[str, Any]:
+    first, second = results["selection"]["candidates"]
+    return {
+        "first": first["title"],
+        "first_favors": _tradeoff_list(first["favors"]),
+        "first_against": _tradeoff_list(first["against"]),
+        "second": second["title"],
+        "second_favors": _tradeoff_list(second["favors"]),
+        "second_against": _tradeoff_list(second["against"]),
+    }
+
+
+def _choice_options(results: Results) -> list[tuple[Message, Any]]:
+    return [
+        (Message("flow.bootstrap.choice.option", {"patterns": candidate["title"]}), candidate)
+        for candidate in results["selection"]["candidates"]
+    ]
+
+
+# The selection flow: the developer's request, its drivers, and the scored
+# proposal. An automatic proposal (every FR-4 criterion holds) goes to the
+# confirm, and on confirmation the charter is written (`decision:
+# automatic`). Any other asks about the driver that best separates the top
+# two candidates, one question at a time, each answer re-scored, at most
+# `MAX_QUESTIONS` times (FR-3); once no question is left, the developer
+# chooses between the top two, and the choice is written (`decision: human`,
+# FR-5). Nothing is written before that confirmation or choice (FR-7).
 _BOOTSTRAP: tuple[Step, ...] = (
     Step(
         "ask",
@@ -204,13 +348,36 @@ _BOOTSTRAP: tuple[Step, ...] = (
         prompt=lambda results: charter.drivers_prompt(_request(results)),
         json_text=True,
         check=charter.drivers_problems,
-        derives=(("proposal", _score),),
-        # An automatic proposal (every FR-4 criterion holds) goes to the
-        # confirm; any other ends in the `no_proposal` report, next in order.
-        branch_on="proposal",
-        branches=((scoring.is_automatic, "confirmation"),),
+        derives=_SCORING,
+        branch_on="selection",
+        branches=_SELECTION_BRANCHES,
     ),
-    Step("report", "flow.bootstrap.no_proposal", name="no_proposal"),
+    Step(
+        "ask",
+        "flow.bootstrap.questions.question",
+        header="flow.bootstrap.questions.header",
+        name="questions",
+        args=_question_args,
+        choices=_question_choices,
+        repeats=True,
+        derives=_SCORING,
+        branch_on="selection",
+        branches=_SELECTION_BRANCHES,
+    ),
+    Step(
+        "ask",
+        "flow.bootstrap.choice.question",
+        header="flow.bootstrap.choice.header",
+        name="choice",
+        args=_choice_args,
+        choices=_choice_options,
+    ),
+    Step(
+        "done",
+        "flow.bootstrap.done",
+        args=lambda results: {"patterns": results["choice"]["title"]},
+        effect=_chosen_write,
+    ),
     Step(
         "confirm",
         "flow.bootstrap.confirm.question",
@@ -287,12 +454,12 @@ def _branch_targets(steps: Sequence[Step], index: int) -> list[tuple[str, int | 
 def flow_problems(steps: Sequence[Step]) -> list[str]:
     """Why `steps` is not a well-formed flow; empty when it is.
 
-    Every branch names a later step of the same flow, and no step between a
-    branch and its target keeps a result (a terminal step keeps none), so the
-    results kept in state stay exactly those of the steps before the cursor
-    (`parse_state_results`). The
-    generic declined report follows a terminal step, so no step advances into
-    it in order.
+    Every branch names a later step of the same flow, or, for a repeating
+    step (which keeps the list of its values under its name), the step
+    itself. The results kept in state are those of the steps on some path
+    from the first step to the cursor (`kept_name_sets`). The generic
+    declined report follows a terminal step, so no step advances into it in
+    order.
     """
     problems = []
     names = [step.name for step in steps if step.name]
@@ -303,18 +470,41 @@ def flow_problems(steps: Sequence[Step]) -> list[str]:
             problems.append(f"step {index} branches on {step.branch_on!r}, which it does not keep")
         if step.on_decline and step.type != "confirm":
             problems.append(f"step {index} ({step.type}) declares on_decline")
+        if step.repeats and (not step.name or step.type in TERMINAL_STEP_TYPES):
+            problems.append(f"step {index} repeats but keeps no result under its name")
+        if step.choices is not None and step.type != "ask":
+            problems.append(f"step {index} ({step.type}) declares choices")
         if step is DECLINED and (index == 0 or steps[index - 1].type not in TERMINAL_STEP_TYPES):
             problems.append(f"the generic declined report (step {index}) follows no terminal step")
         for described, target in _branch_targets(steps, index):
             if target is None:
                 problems.append(f"step {index} branches to {described}, which is not in the flow")
-            elif target <= index:
+            elif target < index or (target == index and not step.repeats):
                 problems.append(f"step {index} branches back to {described}")
-            elif any(s.kept_names() for s in steps[index + 1:target]):
-                problems.append(
-                    f"step {index} branches to {described} past a step that keeps a result"
-                )
     return problems
+
+
+def kept_name_sets(steps: Sequence[Step]) -> dict[int, frozenset[frozenset[str]]]:
+    """For each step a flow can reach, every set of result names the steps on
+    a path from the first step to it keep: in order, along its branches, its
+    `on_decline` (or the generic declined report), and a repeating step's
+    branch to itself. A terminal step ends a path."""
+    found: dict[int, set[frozenset[str]]] = {}
+    pending: list[tuple[int, frozenset[str]]] = [(0, frozenset())] if steps else []
+    while pending:
+        index, names = pending.pop()
+        if names in found.setdefault(index, set()):
+            continue
+        found[index].add(names)
+        step = steps[index]
+        if step.type in TERMINAL_STEP_TYPES:
+            continue
+        kept = names | frozenset(step.kept_names())
+        targets = {target for _, target in _branch_targets(steps, index) if target is not None}
+        if index + 1 < len(steps):
+            targets.add(index + 1)
+        pending.extend((target, kept) for target in sorted(targets))
+    return {index: frozenset(sets) for index, sets in found.items()}
 
 
 def _check_flows() -> None:
@@ -390,6 +580,42 @@ def error_entries(errors: Sequence[tuple[str, str]]) -> list[dict[str, str]]:
     return [{"path": path, "message": message} for path, message in errors]
 
 
+def render_message(message: Message, lang: str, render: Renderer) -> str:
+    """`message` in `lang`; an arg that is a `Message` is rendered first in
+    the same language, and a tuple of messages joined with `, `."""
+
+    def arg(value: Any) -> Any:
+        if isinstance(value, Message):
+            return render_message(value, lang, render)
+        if isinstance(value, tuple) and value and all(isinstance(v, Message) for v in value):
+            return ", ".join(render_message(v, lang, render) for v in value)
+        return value
+
+    return render(Message(message.key, {k: arg(v) for k, v in message.args.items()}), lang)
+
+
+def offered_choices(
+    step: Step, lang: str, render: Renderer, results: Results = NO_RESULTS
+) -> tuple[tuple[str, Any], ...]:
+    """An `ask` step's options as (label in `lang`, kept value) pairs: its
+    `choices` built from the results, or else its fixed `options`, each
+    keeping the `{"answer"}` object."""
+    if step.choices is None:
+        return tuple(
+            (label, {"answer": label})
+            for label in (render(Message(key), lang) for key in step.options)
+        )
+    return tuple(
+        (render_message(label, lang, render), value) for label, value in step.choices(results)
+    )
+
+
+def option_labels(
+    step: Step, lang: str, render: Renderer, results: Results = NO_RESULTS
+) -> tuple[str, ...]:
+    return tuple(label for label, _ in offered_choices(step, lang, render, results))
+
+
 def step_texts(
     step: Step, lang: str, render: Renderer, results: Results = NO_RESULTS
 ) -> dict[str, Any]:
@@ -398,7 +624,7 @@ def step_texts(
     from the earlier results."""
 
     def text(key: str, args: Mapping[str, Any] | None = None) -> str:
-        return render(Message(key, dict(args or {})), lang)
+        return render_message(Message(key, dict(args or {})), lang, render)
 
     def main() -> str:
         return text(step.text, step.args(results) if step.args is not None else None)
@@ -410,7 +636,7 @@ def step_texts(
             return {
                 "question": main(),
                 "header": text(step.header),
-                "options": tuple(text(key) for key in step.options),
+                "options": option_labels(step, lang, render, results),
             }
         case "instruct_agent":
             return {"instruction": main()}
@@ -578,14 +804,17 @@ class CursorState:
 
 
 def parse_state_results(value: Any, flow: str, step: int) -> Results:
-    """`results`: an object keyed by exactly the names the steps before the
-    cursor keep (a pending step's texts and prompt are built from them)."""
+    """`results`: an object keyed by exactly the names the steps on some path
+    from the first step to the cursor keep (`kept_name_sets`; a pending
+    step's texts and prompt are built from them)."""
     if not isinstance(value, dict):
         raise StateError("results must be an object")
-    expected = {name for s in FLOWS[flow][:step] for name in s.kept_names()}
-    if set(value) != expected:
+    expected = kept_name_sets(FLOWS[flow]).get(step, frozenset())
+    if frozenset(value) not in expected:
+        allowed = " or ".join(str(sorted(names)) for names in sorted(expected, key=sorted))
         raise StateError(
-            f"results must hold exactly {sorted(expected)}, found {sorted(map(str, value))}"
+            f"results must hold exactly {allowed or 'nothing reachable'},"
+            f" found {sorted(map(str, value))}"
         )
     return MappingProxyType(dict(value))
 
@@ -796,10 +1025,18 @@ _HUMAN_RESULTS: dict[str, tuple[str, Callable[[Any], bool], str, str]] = {
 }
 
 
-def human_result_errors(step_type: str, result: Any) -> list[tuple[str, str]]:
+# The error of an `ask` answer that is not one of the options a step with
+# `choices` offered.
+NOT_AN_OPTION = ("$.answer", "must be one of the offered options")
+
+
+def human_result_errors(
+    step_type: str, result: Any, options: Sequence[str] | None = None
+) -> list[tuple[str, str]]:
     """The shape errors of an `ask`/`confirm` result as (path, message): empty
     when it is exactly its one property with a valid value, and for any other
-    step type."""
+    step type. With `options` (an `ask` whose answer is constrained), a
+    well-formed answer must also be one of them, verbatim."""
     if step_type not in _HUMAN_RESULTS:
         return []
     key, valid, problem, _ = _HUMAN_RESULTS[step_type]
@@ -813,15 +1050,21 @@ def human_result_errors(step_type: str, result: Any) -> list[tuple[str, str]]:
         errors.append(("$", f"{key!r} is a required property"))
     elif not valid(result[key]):
         errors.append((f"$.{key}", problem))
+    elif options is not None and step_type == "ask" and result[key] not in options:
+        errors.append(NOT_AN_OPTION)
     return errors
 
 
 def _invalid_human_result(step: Step, errors: Sequence[tuple[str, str]]) -> Refusal:
-    """The refusal of an `ask`/`confirm` result of the wrong shape. No retry is
-    issued and no attempt counted: the action stays pending as it was."""
+    """The refusal of an `ask`/`confirm` result of the wrong shape, or of an
+    answer outside a constrained `ask`'s options. No retry is issued and no
+    attempt counted: the action stays pending as it was."""
+    key = "error.answer_not_an_option" if list(errors) == [NOT_AN_OPTION] else (
+        _HUMAN_RESULTS[step.type][3]
+    )
     return Refusal(
         "invalid_output",
-        msg(_HUMAN_RESULTS[step.type][3]),
+        msg(key),
         {"error_count": len(errors), "errors": error_entries(cap_errors(errors))},
     )
 
@@ -847,14 +1090,18 @@ def on_submit(
     refused with `invalid_output` and the state stays as it is.
 
     An `ask`/`confirm` result must be exactly `{"answer": <non-blank
-    string>}` / `{"confirmed": <bool>}`; any other object is refused with
-    `invalid_output` at once (no retry, no attempt counted, the state as it
-    is), so a corrected submit is still accepted.
+    string>}` / `{"confirmed": <bool>}`, and the answer of an `ask` with
+    `choices` one of its options as issued (in the state's language); any
+    other result is refused with `invalid_output` at once (no retry, no
+    attempt counted, the state as it is), so a corrected submit is still
+    accepted.
 
-    A named step's accepted result (for a `json_text` step, the parsed value)
-    is kept in state for the steps after it. The next step is the step's
-    branch on that value (`next_step`): a `{"confirmed": false}` goes to the
-    confirm's `on_decline`, or else to the flow's generic declined report.
+    A named step's accepted result (for a `json_text` step, the parsed value;
+    for an `ask` with `choices`, the chosen option's value) is kept in state
+    for the steps after it; a repeating step appends it to the list it keeps.
+    The next step is the step's branch on that value (`next_step`): a
+    `{"confirmed": false}` goes to the confirm's `on_decline`, or else to the
+    flow's generic declined report.
 
     `cards` are the pattern cards a step's `derives` score, and `policy` the
     FR-4 thresholds they apply; the engine shell loads both (the domain reads
@@ -885,14 +1132,23 @@ def on_submit(
                 state.flow, state.feature, state.step, revision, ids, lang, render,
                 state.attempts + 1, errors, state.results,
             )
-    found = human_result_errors(current.type, submission.result)
+    offered = (
+        offered_choices(current, state.lang, render, state.results)
+        if current.choices is not None
+        else None
+    )
+    labels = None if offered is None else [label for label, _ in offered]
+    found = human_result_errors(current.type, submission.result, labels)
     if found:
         return _invalid_human_result(current, found)
+    if offered is not None:
+        value = next(kept for label, kept in offered if label == submission.result["answer"])
     results: Results = state.results
     if current.name:
-        results = {**results, current.name: value}
+        kept = [*results.get(current.name, ()), value] if current.repeats else value
+        results = {**results, current.name: kept}
     for name, build in current.derives:
-        results = {**results, name: build(value, cards, policy)}
+        results = {**results, name: build(results, cards, policy)}
     branch_value = results[current.branch_on] if current.branch_on else value
     target = next_step(state.flow, state.step, branch_value)
     return issue(state.flow, state.feature, target, revision, ids, lang, render, results=results)

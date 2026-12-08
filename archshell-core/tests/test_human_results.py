@@ -314,7 +314,9 @@ def test_state_reloads_after_a_refusal_and_after_a_branch(engine):
 def test_bootstrap_state_reloads_at_the_override(bootstrap):
     report = bootstrap.advance(bootstrap.to_bootstrap_confirm(), {"confirmed": False})
     data = bootstrap.state()
-    assert set(data["results"]) == {"request", "drivers", "proposal", "confirmation"}
+    assert set(data["results"]) == {
+        "request", "drivers", "proposal", "selection", "confirmation"
+    }
     assert data["results"]["confirmation"] == {"confirmed": False}
     assert workflow.CursorState.from_dict(data).to_dict() == data
     assert bootstrap.next() == report
@@ -361,9 +363,16 @@ END = Step("report", "flow.probe_report.report", name="end")
         ),
         ((CONFIRM, DONE), "step 0 branches to the generic declined report, which is not in the flow"),
         (
-            (Step(**{**ASK.__dict__, "branches": ((bool, "end"),)}),
-             Step(**{**ASK.__dict__, "name": "kept"}), DONE, END),
-            "step 0 branches to 'end' past a step that keeps a result",
+            (Step(**{**ASK.__dict__, "name": "again", "branches": ((bool, "again"),)}), DONE),
+            "step 0 branches back to 'again'",
+        ),
+        (
+            (Step(**{**ASK.__dict__, "repeats": True}), DONE),
+            "step 0 repeats but keeps no result under its name",
+        ),
+        (
+            (Step(**{**CONFIRM.__dict__, "choices": lambda results: ()}), DONE, DECLINED),
+            "step 0 (confirm) declares choices",
         ),
         (
             (Step(**{**ASK.__dict__, "name": "first"}),
@@ -438,3 +447,20 @@ def test_on_submit_refuses_a_wrong_shape_without_a_retry():
     refusal = workflow.on_submit(ask.state, bad, FreshIds("id-3", "n-3"), validate=validate, render=render)
     assert isinstance(refusal, Refusal) and refusal.code == "invalid_output"
     assert refusal.details["errors"] == [{"path": "$.answer", "message": "must be a non-blank string"}]
+
+
+def test_a_constrained_answer_must_be_one_of_the_options():
+    options = ["One", "Two"]
+    assert workflow.human_result_errors("ask", {"answer": "Two"}, options) == []
+    assert workflow.human_result_errors("ask", {"answer": "Three"}, options) == [
+        ("$.answer", "must be one of the offered options")
+    ]
+    # Exactly as offered: no trimming, no case folding.
+    assert workflow.human_result_errors("ask", {"answer": "two"}, options) != []
+    assert workflow.human_result_errors("ask", {"answer": " Two"}, options) != []
+    # A shape error is reported as before, not as an option error.
+    assert workflow.human_result_errors("ask", {"answer": " "}, options) == [
+        ("$.answer", "must be a non-blank string")
+    ]
+    # Unconstrained, any non-blank text is an answer.
+    assert workflow.human_result_errors("ask", {"answer": "Three"}) == []

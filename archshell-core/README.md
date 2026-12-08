@@ -64,14 +64,34 @@ takes no part.
    card; an `unknown` no value of which changes it does not block), and
    `excludes` (a card that reaches the min score excludes a chosen card, or
    is excluded by one). An empty verdict is an automatic proposal, shown in
-   the `confirm`; any other ends the `bootstrap` flow in the `no_proposal`
-   report.
+   the `confirm`; any other goes to the discriminating questions.
+5. **Questions (FR-3).** While FR-4 fails, the `bootstrap` flow asks about
+   one `unknown` driver at a time, at most 5 times (`workflow.MAX_QUESTIONS`),
+   and re-scores after each answer. The top two (`scoring.top_two`) are the
+   top card and the best card left out of its combination. For each unknown
+   driver not asked before, `scoring.separating_driver` re-scores both with
+   every value other than `unknown`; its spread is the largest minus the
+   smallest `score(top) - score(second)`. A driver separates them only when
+   its spread is above 0 and some value puts the second card first; the
+   largest spread wins, a tie going to the smaller driver name. With none,
+   the questions end.
+6. **Choice (FR-5).** Once the questions end with FR-4 still failing, the
+   developer chooses between the two candidates (`scoring.candidates`): each
+   card of the top two at the head of the greedy combination built over the
+   ranking, with its tradeoffs (`scoring.tradeoffs`): every known driver
+   whose value adds weight to that card (in favor) or takes weight away
+   (against). The choice is written with `decision: human`.
 
 The thresholds default to 0.75 (min score) and 0.15 (min margin). The
 optional `archshell/config/v1` fields `proposal_min_score` and
 `proposal_min_margin` override them; each is a quoted decimal in 0..1 with at
 most 6 decimal places (`proposal_min_score: "0.8"`), and an invalid value is
 refused with `invalid_config`.
+
+The questions themselves are driver questions, not the cards'
+discriminators: `flow.bootstrap.driver.<driver>.question`, with one label per
+value other than `unknown` (`flow.bootstrap.driver.<driver>.<value>`), used
+both as the answer options and to name the tradeoffs.
 
 Each discriminator's question lives in the message catalogs as
 `discriminator.<card>.<id>`, with any `-` in the card id written `_` (for

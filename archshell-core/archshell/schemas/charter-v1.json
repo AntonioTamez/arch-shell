@@ -6,7 +6,7 @@
   "type": "object",
   "properties": {
     "schema": {"const": "archshell/charter/v1"},
-    "decision": {"enum": ["automatic"]},
+    "decision": {"enum": ["automatic", "human"]},
     "drivers": {
       "type": "object",
       "properties": {

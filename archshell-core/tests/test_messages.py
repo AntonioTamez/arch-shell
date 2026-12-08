@@ -15,7 +15,7 @@ import pytest
 
 import archshell
 from archshell.adapters import catalogs, pattern_cards
-from archshell.domain import messages, scoring, workflow
+from archshell.domain import charter, messages, scoring, workflow
 from archshell.domain.messages import LANGUAGES, Message, MessageError, msg
 from archshell.engine import cli
 
@@ -332,7 +332,14 @@ def keys_in_code() -> set[str]:
         for card in pattern_cards.load()
         for item in card.discriminators
     }
-    return literals | discriminators
+    # The bootstrap questions: one per driver, and a label per known value.
+    drivers = {workflow.driver_question_key(driver) for driver in charter.DRIVERS} | {
+        workflow.driver_value_key(driver, value)
+        for driver, values in charter.DRIVERS.items()
+        for value in values
+        if value != charter.UNKNOWN
+    }
+    return literals | discriminators | drivers
 
 
 def test_every_key_used_in_code_exists_and_every_entry_is_used():
@@ -350,6 +357,22 @@ def test_every_step_renders_within_the_action_limits():
                     assert 0 < len(header) <= 12
                     labels = [catalogs.render(Message(k), lang) for k in step.options]
                     assert len(set(labels)) == len(labels)
+
+
+def test_every_driver_question_renders_within_the_action_limits():
+    """Each driver's question offers its three values and "not sure": four
+    distinct labels, in every language."""
+    step = workflow.FLOWS["bootstrap"][workflow.step_index("bootstrap", "questions")]
+    for lang in LANGUAGES:
+        for driver in charter.DRIVERS:
+            results = {"selection": {"next": "questions", "question": driver}}
+            texts = workflow.step_texts(step, lang, catalogs.render, results)
+            assert texts["options"][-1] == catalogs.render(
+                Message("flow.bootstrap.questions.not_sure"), lang
+            )
+            assert len(texts["options"]) == 4 == len(set(texts["options"])), (lang, driver)
+            assert all(label.strip() for label in texts["options"])
+            assert 0 < len(texts["header"]) <= 12
 
 
 def test_catalogs_are_nfc():

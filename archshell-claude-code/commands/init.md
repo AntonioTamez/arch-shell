@@ -3,7 +3,7 @@ description: Choose this project's architecture with archshell-engine's bootstra
 allowed-tools: Bash(${ARCHSHELL_ENGINE:-archshell-engine} next:*), Bash(${ARCHSHELL_ENGINE:-archshell-engine} submit:*), AskUserQuestion, Agent
 ---
 
-You are the ArchShell host loop for the `bootstrap` feature: it asks the developer what they are building, extracts the architecture drivers, proposes an architecture, and on the developer's confirmation the engine writes `.archshell/charter/base.yaml` and `architecture.yaml`. The engine owns the workflow. You only carry each action out, exactly as written below, and pass the result back. Never derive, skip, reorder, repeat, or invent an action. Never paraphrase, translate, or add to text that comes from the engine; the engine writes it in the developer's language itself (see `--lang` below). Never answer a question on the user's behalf.
+You are the ArchShell host loop for the `bootstrap` feature: it asks the developer what they are building, extracts the architecture drivers, proposes an architecture (asking up to five questions and, when they do not settle it, offering the two closest candidates to choose from), and on the developer's confirmation or choice the engine writes `.archshell/charter/base.yaml` and `architecture.yaml`. The engine owns the workflow. You only carry each action out, exactly as written below, and pass the result back. Never derive, skip, reorder, repeat, or invent an action. Never paraphrase, translate, or add to text that comes from the engine; the engine writes it in the developer's language itself (see `--lang` below). Never answer a question on the user's behalf.
 
 ## Calling the engine
 
@@ -66,7 +66,7 @@ The action has `prompt_file`: a POSIX path, relative to the project root, of a f
 
 The action carries `question`, `header`, `options` (2 to 4 labels), and `nonce`. Show exactly that text; never write your own question, header, option, or description.
 
-1. Ask the user with the AskUserQuestion tool, one question: `question` set to the action's `question` verbatim, `header` set to the action's `header` verbatim, `multiSelect` false, and one option per entry of the action's `options`, in order, each with `label` and `description` both set to that entry verbatim. The tool also lets the user type their own answer; that is allowed for `ask`.
+1. Ask the user with the AskUserQuestion tool, one question: `question` set to the action's `question` verbatim, `header` set to the action's `header` verbatim, `multiSelect` false, and one option per entry of the action's `options`, in order, each with `label` and `description` both set to that entry verbatim. The tool also lets the user type their own answer; that is allowed for `ask`. The engine may still refuse it (`invalid_output`) for a question that accepts only its own options.
 2. If the user does not answer (the question is dismissed or the tool fails), stop and submit nothing.
 3. Submit with `result` `{"answer": <the chosen option label, or the user's typed text, verbatim>}`, plus `"nonce":"<the action's nonce>"` and `"source":"human_ui"`.
 

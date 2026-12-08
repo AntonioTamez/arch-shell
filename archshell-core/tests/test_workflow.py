@@ -187,7 +187,8 @@ def test_probe_questions_carry_engine_header_and_options():
     for flow in workflow.FLOWS.values():
         for step in flow:
             if step.type in ("ask", "confirm"):
-                assert 2 <= len(step.options) <= 4
+                # An `ask` with `choices` builds its options from the results.
+                assert 2 <= len(step.options) <= 4 or step.choices is not None
                 for lang in LANGUAGES:  # the header is a catalog key
                     assert 0 < len(render(Message(step.header), lang)) <= 12
             else:
